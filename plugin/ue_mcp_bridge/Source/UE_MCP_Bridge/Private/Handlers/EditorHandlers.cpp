@@ -40,6 +40,7 @@
 #include "ContentStreaming.h"
 #include "RenderingThread.h"
 #include "Misc/AutomationTest.h"
+#include "HAL/PlatformTime.h"
 #include "HAL/PlatformProcess.h"
 #include "Slate/SceneViewport.h"
 #include "HAL/PlatformMemory.h"
@@ -276,7 +277,8 @@ void FEditorHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("list_crashes"), &ListCrashes);
 	Registry.RegisterHandler(TEXT("get_crash_info"), &GetCrashInfo);
 	Registry.RegisterHandler(TEXT("check_for_crashes"), &CheckForCrashes);
-	// #693: headless automation test runner.
+	// #693: headless automation test runner. Its internal 240-second ceiling
+	// leaves a 60-second cleanup buffer before the 300-second outer timeout.
 	Registry.RegisterHandlerWithTimeout(TEXT("run_automation_tests"), &RunAutomationTests, 300.0f);
 	// #14: Build project
 	Registry.RegisterHandler(TEXT("build_project"), &BuildProject);
@@ -2621,24 +2623,99 @@ TSharedPtr<FJsonValue> FEditorHandlers::ListFunctionLibraries(const TSharedPtr<F
 	return MCPResult(Result);
 }
 
+namespace
+{
+	constexpr int32 AutomationSafetyMatchLimit = 50;
+	constexpr double AutomationDefaultExecutionTimeoutSeconds = 240.0;
+	constexpr double AutomationMaximumExecutionTimeoutSeconds = 240.0;
+}
+
 // ─── #693 run_automation_tests ──────────────────────────────────────
 // Headlessly run registered Automation tests whose name matches a filter and
-// report pass/fail + errors. Uses FAutomationTestFramework's synchronous
-// StartTestByName/StopTest, which fully runs non-latent tests. Latent tests
-// (that enqueue cross-frame commands) have their queued commands flushed on a
-// best-effort tick loop with a timeout.
+// report pass/fail + errors. Matching is preflighted before execution, and
+// latent commands run only until the fixed internal deadline.
 TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJsonObject>& Params)
 {
 	const FString NameFilter = OptionalString(Params, TEXT("filter"));
 	const int32 MaxTests = OptionalInt(Params, TEXT("maxTests"), 50);
+	const double TimeoutSeconds = OptionalNumber(
+		Params, TEXT("timeoutSeconds"), AutomationDefaultExecutionTimeoutSeconds);
 
-	// #765: this handler runs tests SYNCHRONOUSLY via StartTestByName inside a
-	// single tick, so it never depended on the interactive-frame-rate gate that
-	// blocks the console "Automation RunTests" queue - that is the actual fix
-	// for the reported hang. The throttle is still suspended here because the
-	// latent-command flush below can span frames if the editor does tick, and
-	// an agent-driven editor is unfocused by definition. It is a belt-and-braces
-	// measure, not the mechanism.
+	if (MaxTests < 0 || MaxTests > AutomationSafetyMatchLimit)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetBoolField(TEXT("success"), false);
+		Result->SetStringField(TEXT("reason"), TEXT("invalid_max_tests"));
+		Result->SetStringField(TEXT("error"), FString::Printf(
+			TEXT("maxTests must be between 0 and %d"), AutomationSafetyMatchLimit));
+		Result->SetNumberField(TEXT("limit"), AutomationSafetyMatchLimit);
+		Result->SetNumberField(TEXT("requested"), MaxTests);
+		Result->SetBoolField(TEXT("executed"), false);
+		return MCPResult(Result);
+	}
+
+	if (TimeoutSeconds <= 0.0 || TimeoutSeconds > AutomationMaximumExecutionTimeoutSeconds)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetBoolField(TEXT("success"), false);
+		Result->SetStringField(TEXT("reason"), TEXT("invalid_timeout"));
+		Result->SetStringField(TEXT("error"), FString::Printf(
+			TEXT("timeoutSeconds must be greater than 0 and no greater than %.0f"),
+			AutomationMaximumExecutionTimeoutSeconds));
+		Result->SetNumberField(TEXT("maxTimeoutSeconds"), AutomationMaximumExecutionTimeoutSeconds);
+		Result->SetNumberField(TEXT("requested"), TimeoutSeconds);
+		Result->SetBoolField(TEXT("executed"), false);
+		return MCPResult(Result);
+	}
+
+	if (GIsAutomationTesting)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetBoolField(TEXT("success"), false);
+		Result->SetStringField(TEXT("reason"), TEXT("automation_busy"));
+		Result->SetStringField(TEXT("error"), TEXT("Automation tests are already running"));
+		Result->SetBoolField(TEXT("executed"), false);
+		return MCPResult(Result);
+	}
+
+	FAutomationTestFramework& Framework = FAutomationTestFramework::Get();
+	Framework.SetRequestedTestFilter(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter |
+		EAutomationTestFlags::SmokeFilter | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::ClientContext);
+
+	TArray<FAutomationTestInfo> AllTests;
+	Framework.GetValidTestNames(AllTests);
+
+	TArray<FAutomationTestInfo> MatchedTests;
+	for (const FAutomationTestInfo& Info : AllTests)
+	{
+		const FString TestName = Info.GetTestName();
+		const FString DisplayName = Info.GetDisplayName();
+		if (NameFilter.IsEmpty() ||
+			TestName.Contains(NameFilter) || DisplayName.Contains(NameFilter))
+		{
+			MatchedTests.Add(Info);
+		}
+	}
+
+	if (MatchedTests.Num() > AutomationSafetyMatchLimit)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetBoolField(TEXT("success"), false);
+		Result->SetStringField(TEXT("reason"), TEXT("test_limit_exceeded"));
+		Result->SetStringField(TEXT("error"), FString::Printf(
+			TEXT("Filter matched %d tests, exceeding the limit of %d"),
+			MatchedTests.Num(), AutomationSafetyMatchLimit));
+		Result->SetStringField(TEXT("filter"), NameFilter);
+		Result->SetNumberField(TEXT("discovered"), AllTests.Num());
+		Result->SetNumberField(TEXT("matched"), MatchedTests.Num());
+		Result->SetNumberField(TEXT("limit"), AutomationSafetyMatchLimit);
+		Result->SetBoolField(TEXT("executed"), false);
+		return MCPResult(Result);
+	}
+
+	// #765: this handler runs tests synchronously through StartTestByName rather
+	// than the console queue. The throttle is suspended because latent-command
+	// flushing can span frames while an agent-driven editor is unfocused.
 	UEditorPerformanceSettings* PerfSettings = GetMutableDefault<UEditorPerformanceSettings>();
 	const bool bPrevThrottle = PerfSettings && PerfSettings->bThrottleCPUWhenNotForeground;
 	if (PerfSettings && bPrevThrottle)
@@ -2655,45 +2732,44 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 		}
 	};
 
-	FAutomationTestFramework& Framework = FAutomationTestFramework::Get();
-	Framework.SetRequestedTestFilter(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter |
-		EAutomationTestFlags::SmokeFilter | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::ClientContext);
-
-	TArray<FAutomationTestInfo> AllTests;
-	Framework.GetValidTestNames(AllTests);
-
 	TArray<TSharedPtr<FJsonValue>> Results;
 	int32 Ran = 0, Passed = 0, Failed = 0;
-	for (const FAutomationTestInfo& Info : AllTests)
+	const int32 TestsToRun = FMath::Min(MaxTests, MatchedTests.Num());
+	const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
+	bool bTestInProgress = false;
+	ON_SCOPE_EXIT
 	{
-		const FString TestName = Info.GetTestName();
-		const FString DisplayName = Info.GetDisplayName();
-		if (!NameFilter.IsEmpty() &&
-			!TestName.Contains(NameFilter) && !DisplayName.Contains(NameFilter))
+		if (bTestInProgress && GIsAutomationTesting)
 		{
-			continue;
+			Framework.DequeueAllCommands();
+			FAutomationTestExecutionInfo IgnoredExecutionInfo;
+			Framework.StopTest(IgnoredExecutionInfo);
+			bTestInProgress = false;
 		}
-		if (Ran >= MaxTests) break;
+	};
 
-		Framework.StartTestByName(TestName, /*RoleIndex*/ 0);
-
-		// Flush latent commands (best effort, bounded) so latent tests finish.
-		int32 Guard = 0;
-		while (!Framework.ExecuteLatentCommands() && Guard++ < 1000)
-		{
-			FPlatformProcess::Sleep(0.0f);
-		}
-
-		FAutomationTestExecutionInfo ExecInfo;
-		const bool bPassed = Framework.StopTest(ExecInfo);
+	auto AddTestResult = [&](const FString& TestName, const FString& DisplayName,
+		bool bPassed, FAutomationTestExecutionInfo& ExecInfo, bool bTimedOut)
+	{
 		++Ran;
-		if (bPassed) ++Passed; else ++Failed;
+		if (bPassed)
+		{
+			++Passed;
+		}
+		else
+		{
+			++Failed;
+		}
 
 		TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
 		R->SetStringField(TEXT("test"), DisplayName.IsEmpty() ? TestName : DisplayName);
 		R->SetBoolField(TEXT("passed"), bPassed);
 		R->SetNumberField(TEXT("errors"), ExecInfo.GetErrorTotal());
 		R->SetNumberField(TEXT("warnings"), ExecInfo.GetWarningTotal());
+		if (bTimedOut)
+		{
+			R->SetBoolField(TEXT("timedOut"), true);
+		}
 		if (ExecInfo.GetErrorTotal() > 0)
 		{
 			TArray<TSharedPtr<FJsonValue>> ErrMsgs;
@@ -2707,14 +2783,95 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 			R->SetArrayField(TEXT("errorMessages"), ErrMsgs);
 		}
 		Results.Add(MakeShared<FJsonValueObject>(R));
+	};
+
+	bool bTimedOut = false;
+	bool bCancelled = false;
+	FString TimedOutTest;
+	for (int32 TestIndex = 0; TestIndex < TestsToRun; ++TestIndex)
+	{
+		if (FPlatformTime::Seconds() >= Deadline)
+		{
+			bTimedOut = true;
+			break;
+		}
+
+		const FAutomationTestInfo& Info = MatchedTests[TestIndex];
+		const FString TestName = Info.GetTestName();
+		const FString DisplayName = Info.GetDisplayName();
+		Framework.StartTestByName(TestName, /*RoleIndex*/ 0);
+
+		FAutomationTestExecutionInfo ExecInfo;
+		if (!GIsAutomationTesting)
+		{
+			AddTestResult(TestName, DisplayName, false, ExecInfo, false);
+			continue;
+		}
+
+		bTestInProgress = true;
+		while (true)
+		{
+			if (FPlatformTime::Seconds() >= Deadline)
+			{
+				bTimedOut = true;
+				break;
+			}
+			if (Framework.ExecuteLatentCommands())
+			{
+				break;
+			}
+			FPlatformProcess::Sleep(0.0f);
+		}
+
+		if (bTimedOut)
+		{
+			Framework.DequeueAllCommands();
+			Framework.StopTest(ExecInfo);
+			bTestInProgress = false;
+			bCancelled = true;
+			TimedOutTest = DisplayName.IsEmpty() ? TestName : DisplayName;
+			AddTestResult(TestName, DisplayName, false, ExecInfo, true);
+			break;
+		}
+
+		const bool bPassed = Framework.StopTest(ExecInfo);
+		bTestInProgress = false;
+		AddTestResult(TestName, DisplayName, bPassed, ExecInfo, false);
+	}
+
+	if (bTimedOut)
+	{
+		TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
+		Result->SetBoolField(TEXT("success"), false);
+		Result->SetStringField(TEXT("reason"), TEXT("timeout"));
+		Result->SetStringField(TEXT("error"), TEXT("Automation test execution exceeded timeoutSeconds"));
+		Result->SetStringField(TEXT("filter"), NameFilter);
+		Result->SetNumberField(TEXT("discovered"), AllTests.Num());
+		Result->SetNumberField(TEXT("matched"), MatchedTests.Num());
+		Result->SetNumberField(TEXT("ran"), Ran);
+		Result->SetNumberField(TEXT("passed"), Passed);
+		Result->SetNumberField(TEXT("failed"), Failed);
+		Result->SetArrayField(TEXT("results"), Results);
+		Result->SetBoolField(TEXT("timedOut"), true);
+		Result->SetBoolField(TEXT("cancelled"), bCancelled);
+		if (!TimedOutTest.IsEmpty())
+		{
+			Result->SetStringField(TEXT("timedOutTest"), TimedOutTest);
+		}
+		Result->SetBoolField(TEXT("executed"), Ran > 0);
+		Result->SetBoolField(TEXT("idle"), !GIsAutomationTesting);
+		return MCPResult(Result);
 	}
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("filter"), NameFilter);
 	Result->SetNumberField(TEXT("discovered"), AllTests.Num());
+	Result->SetNumberField(TEXT("matched"), MatchedTests.Num());
 	Result->SetNumberField(TEXT("ran"), Ran);
 	Result->SetNumberField(TEXT("passed"), Passed);
 	Result->SetNumberField(TEXT("failed"), Failed);
 	Result->SetArrayField(TEXT("results"), Results);
+	Result->SetBoolField(TEXT("timedOut"), false);
+	Result->SetBoolField(TEXT("idle"), !GIsAutomationTesting);
 	return MCPResult(Result);
 }
