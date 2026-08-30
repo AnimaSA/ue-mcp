@@ -8,6 +8,7 @@
 #include "HandlerUtils.h"
 #include "HandlerAssetCreate.h"
 #include "HandlerJsonProperty.h"
+#include "JsonSerializer.h"
 #include "AssetToolsModule.h"
 #include "IAssetTools.h"
 #include "AssetImportTask.h"
@@ -143,13 +144,116 @@ namespace
 	TSharedPtr<FJsonValue> LoadCurveTable(const TSharedPtr<FJsonObject>& Params, UCurveTable*& OutTable, FString& OutAssetPath)
 	{
 		if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), OutAssetPath)) return Err;
-		UObject* Asset = UEditorAssetLibrary::LoadAsset(OutAssetPath);
+		TSharedPtr<FJsonValue> LoadError;
+		UObject* Asset = MCPRequireAssetObject(OutAssetPath, LoadError);
+		if (!Asset) return LoadError;
 		OutTable = Cast<UCurveTable>(Asset);
 		if (!OutTable)
 		{
-			return MCPError(FString::Printf(TEXT("Asset is not a CurveTable: %s"), *OutAssetPath));
+			return MCPAssetWrongTypeError(OutAssetPath, Asset, TEXT("CurveTable"));
 		}
 		return nullptr;
+	}
+
+	/** The inverse of an import that produced assets: delete exactly what it
+	 *  produced.
+	 *
+	 *  One asset goes through delete_asset and several through
+	 *  delete_asset_batch, because a rollback record is a single call and an
+	 *  FBX import routinely yields more than one object: a skeletal mesh import
+	 *  returns the mesh plus a generated Skeleton and PhysicsAsset, and a static
+	 *  mesh import can return the mesh plus its materials. Branching only on
+	 *  ==1 and ==0 left exactly those calls, the ones that created the most,
+	 *  saying nothing at all about recoverability. */
+	void EmitImportedAssetsRollback(
+		TSharedPtr<FJsonObject> Result,
+		const TArray<TSharedPtr<FJsonValue>>& ImportedPaths)
+	{
+		if (ImportedPaths.Num() == 0)
+		{
+			Result->SetBoolField(TEXT("rollbackPossible"), false);
+			Result->SetStringField(TEXT("rollbackNote"), TEXT("No asset was produced, so there is nothing to undo."));
+			return;
+		}
+
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		if (ImportedPaths.Num() == 1)
+		{
+			Payload->SetStringField(TEXT("assetPath"), ImportedPaths[0]->AsString());
+			MCPSetRollback(Result, TEXT("delete_asset"), Payload);
+		}
+		else
+		{
+			Payload->SetArrayField(TEXT("assetPaths"), ImportedPaths);
+			MCPSetRollback(Result, TEXT("delete_asset_batch"), Payload);
+		}
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("The inverse deletes the %d asset(s) this import produced. Two limits. These importers replace an asset already ")
+			TEXT("at the destination rather than refusing, so where one was there its previous content is gone and deleting the ")
+			TEXT("asset does not bring it back. And the delete runs with the default force=false, so it refuses any of these that ")
+			TEXT("something outside the rollback still references, and reports that rather than removing them."),
+			ImportedPaths.Num()));
+	}
+
+	/** What a set_curvetable_keys replay does NOT carry back.
+	 *
+	 *  CurveKeysToJson emits time, value, interpMode and the two tangents.
+	 *  FRichCurveKey also has TangentMode, TangentWeightMode, ArriveTangentWeight
+	 *  and LeaveTangentWeight, and SetCurveTableKeys rebuilds each key with
+	 *  FRichCurveKey(Time, Value), which defaults those to RCTM_Auto,
+	 *  RCTWM_WeightedNone and zero. A simple curve has none of those fields, so
+	 *  its replay is exact and is not flagged. */
+	void EmitCurveKeyReplayCaveat(TSharedPtr<FJsonObject> Result, const bool bRichCurve, const int32 PriorKeyCount)
+	{
+		const bool bLossy = bRichCurve && PriorKeyCount > 0;
+		Result->SetBoolField(TEXT("rollbackLossy"), bLossy);
+		if (bLossy)
+		{
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The inverse restores every key's time, value, interpolation mode and both tangents. On a rich curve it does ")
+				TEXT("not restore per-key tangent mode, tangent weight mode or the tangent weights: this action rebuilds keys with ")
+				TEXT("the FRichCurveKey defaults for those, so a break or user tangent goes back to auto and any weight goes to zero."));
+		}
+	}
+
+	/** The inverse of a whole-table CurveTable import, from the snapshot taken
+	 *  before it ran. Shared by the success and the failure path: the importer
+	 *  empties the table before it reports problems, so a failed import is the
+	 *  outcome that needs this most. */
+	void EmitPriorCurveTableRollback(
+		TSharedPtr<FJsonObject> Result,
+		const FString& AssetPath,
+		const FString& PriorJson,
+		const int32 PriorRowCount,
+		const ECurveTableMode PriorMode)
+	{
+		if (PriorRowCount > 0)
+		{
+			TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+			Payload->SetStringField(TEXT("assetPath"), AssetPath);
+			Payload->SetStringField(TEXT("jsonString"), PriorJson);
+			Payload->SetStringField(TEXT("format"), TEXT("json"));
+			// Cubic is what makes CreateTableFromJSONString build rich rows, so
+			// the restored table comes back in the curve mode it had.
+			Payload->SetStringField(TEXT("interpMode"),
+				PriorMode == ECurveTableMode::RichCurves ? TEXT("cubic") : TEXT("linear"));
+			MCPSetRollback(Result, TEXT("import_curvetable"), Payload);
+			Result->SetBoolField(TEXT("rollbackLossy"), true);
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The inverse replays the table's pre-call JSON export, which carries row names, key times and key values. ")
+				TEXT("The CurveTable JSON form has no place for per-key interpolation modes or tangents, so the restored rows all ")
+				TEXT("share one interpolation mode."));
+		}
+		else
+		{
+			Result->SetBoolField(TEXT("rollbackPossible"), false);
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The table had no rows before this call. Restoring that would mean importing an empty row set, and whether ")
+				TEXT("the engine's CurveTable importer accepts one is not established from the installed headers, so no inverse is ")
+				TEXT("emitted rather than one that may report success without emptying the table. ")
+				TEXT("Remove the imported rows with asset(remove_curvetable_row)."));
+		}
 	}
 }
 
@@ -278,12 +382,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportStaticMesh(const TSharedPtr<FJsonOb
 	}
 
 	// Rollback only when a single asset was produced (paired inverse: delete_asset).
-	if (ImportedPaths.Num() == 1)
-	{
-		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-		Payload->SetStringField(TEXT("assetPath"), ImportedPaths[0]->AsString());
-		MCPSetRollback(Result, TEXT("delete_asset"), Payload);
-	}
+	EmitImportedAssetsRollback(Result, ImportedPaths);
 
 	return MCPResult(Result);
 }
@@ -333,7 +432,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportSkeletalMesh(const TSharedPtr<FJson
 	FString SkeletonPath;
 	if (Params->TryGetStringField(TEXT("skeletonPath"), SkeletonPath) && !SkeletonPath.IsEmpty())
 	{
-		USkeleton* Skeleton = LoadObject<USkeleton>(nullptr, *SkeletonPath);
+		USkeleton* Skeleton = LoadAssetByPath<USkeleton>(SkeletonPath);
 		if (Skeleton)
 		{
 			ImportUI->Skeleton = Skeleton;
@@ -439,12 +538,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportSkeletalMesh(const TSharedPtr<FJson
 		Result->SetStringField(TEXT("error"), TEXT("Import task completed but no assets were produced"));
 	}
 
-	if (ImportedPaths.Num() == 1)
-	{
-		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-		Payload->SetStringField(TEXT("assetPath"), ImportedPaths[0]->AsString());
-		MCPSetRollback(Result, TEXT("delete_asset"), Payload);
-	}
+	EmitImportedAssetsRollback(Result, ImportedPaths);
 
 	return MCPResult(Result);
 }
@@ -470,10 +564,10 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportAnimation(const TSharedPtr<FJsonObj
 		return MCPError(FString::Printf(TEXT("File not found: %s"), *FileName));
 	}
 
-	USkeleton* Skeleton = LoadObject<USkeleton>(nullptr, *SkeletonPath);
+	USkeleton* Skeleton = LoadAssetByPath<USkeleton>(SkeletonPath);
 	if (!Skeleton)
 	{
-		return MCPError(FString::Printf(TEXT("Skeleton not found: %s"), *SkeletonPath));
+		return MCPAssetLoadError(SkeletonPath, TEXT("Skeleton"));
 	}
 
 	UFbxFactory* FbxFactory = NewObject<UFbxFactory>();
@@ -553,12 +647,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportAnimation(const TSharedPtr<FJsonObj
 		Result->SetStringField(TEXT("error"), TEXT("Import task completed but no assets were produced"));
 	}
 
-	if (ImportedPaths.Num() == 1)
-	{
-		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-		Payload->SetStringField(TEXT("assetPath"), ImportedPaths[0]->AsString());
-		MCPSetRollback(Result, TEXT("delete_asset"), Payload);
-	}
+	EmitImportedAssetsRollback(Result, ImportedPaths);
 
 	return MCPResult(Result);
 }
@@ -577,16 +666,14 @@ TSharedPtr<FJsonValue> FAssetHandlers::ListTextureProperties(const TSharedPtr<FJ
 	FString AssetPath;
 	if (auto Err = RequireStringAlt(Params, TEXT("assetPath"), TEXT("path"), AssetPath)) return Err;
 
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	if (!Asset)
-	{
-		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
-	}
+	TSharedPtr<FJsonValue> LoadError;
+	UObject* Asset = MCPRequireAssetObject(AssetPath, LoadError);
+	if (!Asset) return LoadError;
 
 	UTexture2D* Texture = Cast<UTexture2D>(Asset);
 	if (!Texture)
 	{
-		return MCPError(FString::Printf(TEXT("Asset is not a Texture2D: %s"), *AssetPath));
+		return MCPAssetWrongTypeError(AssetPath, Asset, TEXT("Texture2D"));
 	}
 
 	auto Result = MCPSuccess();
@@ -662,16 +749,14 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetTextureProperties(const TSharedPtr<FJs
 	FString AssetPath;
 	if (auto Err = RequireStringAlt(Params, TEXT("assetPath"), TEXT("path"), AssetPath)) return Err;
 
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	if (!Asset)
-	{
-		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
-	}
+	TSharedPtr<FJsonValue> LoadError;
+	UObject* Asset = MCPRequireAssetObject(AssetPath, LoadError);
+	if (!Asset) return LoadError;
 
 	UTexture2D* Texture = Cast<UTexture2D>(Asset);
 	if (!Texture)
 	{
-		return MCPError(FString::Printf(TEXT("Asset is not a Texture2D: %s"), *AssetPath));
+		return MCPAssetWrongTypeError(AssetPath, Asset, TEXT("Texture2D"));
 	}
 
 	// Capture previous values for self-inverse rollback. Use reflection paths
@@ -770,33 +855,43 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetTextureProperties(const TSharedPtr<FJs
 	Result->SetArrayField(TEXT("modifiedProperties"), ModifiedArray);
 	Result->SetStringField(TEXT("message"), FString::Printf(TEXT("Modified %d texture properties"), ModifiedProperties.Num()));
 
-	// Self-inverse rollback. We store enum values as numeric strings for the
-	// inverse call; the handler accepts strings so we'd lose the mapping back
-	// to string keys. For safety, emit rollback only when simple bool props
-	// changed - compression/LOD group changes are not reversed here.
-	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-	Payload->SetStringField(TEXT("assetPath"), AssetPath);
-	bool bHaveReversibleField = false;
+	// Complete self-inverse, routed the way SetTextureSettingsByType routes its
+	// own: bulk_set_asset_properties writes UPROPERTYs by name and resolves an
+	// enum from its enumerator name, so all four of these come back exactly.
+	//
+	// This deliberately does NOT go back through set_texture_settings. That
+	// action maps compressionSettings from an 11-entry list and lodGroup from a
+	// 19-entry list, and both fall through to a default (TC_Default,
+	// TEXTUREGROUP_World) on anything outside them, so a prior value from
+	// elsewhere in either enum would be silently rewritten to the wrong one.
+	// GetNameStringByValue has no such gap.
+	TSharedPtr<FJsonObject> Prev = MakeShared<FJsonObject>();
 	for (const FString& P : ModifiedProperties)
 	{
-		if (P == TEXT("sRGB"))
+		if (P == TEXT("compressionSettings"))
 		{
-			Payload->SetBoolField(TEXT("sRGB"), PrevSRGB);
-			bHaveReversibleField = true;
+			Prev->SetStringField(TEXT("CompressionSettings"),
+				StaticEnum<TextureCompressionSettings>()->GetNameStringByValue((int64)PrevCompression));
 		}
-		else if (P == TEXT("neverStream"))
+		else if (P == TEXT("lodGroup"))
 		{
-			Payload->SetBoolField(TEXT("neverStream"), PrevNeverStream);
-			bHaveReversibleField = true;
+			Prev->SetStringField(TEXT("LODGroup"),
+				StaticEnum<TextureGroup>()->GetNameStringByValue((int64)PrevLODGroup));
 		}
+		else if (P == TEXT("sRGB"))       Prev->SetBoolField(TEXT("SRGB"), PrevSRGB);
+		else if (P == TEXT("neverStream")) Prev->SetBoolField(TEXT("NeverStream"), PrevNeverStream);
 	}
-	// Suppress unused-variable warnings on the enum captures when no
-	// reversible fields matched.
-	(void)PrevCompression; (void)PrevLODGroup;
-	if (bHaveReversibleField)
-	{
-		MCPSetRollback(Result, TEXT("set_texture_properties"), Payload);
-	}
+	// ModifiedProperties is never empty here: the handler returns an error above
+	// when nothing was named, so there is always at least one field to restore.
+	TSharedPtr<FJsonObject> Item = MakeShared<FJsonObject>();
+	Item->SetStringField(TEXT("assetPath"), AssetPath);
+	Item->SetObjectField(TEXT("properties"), Prev);
+	TArray<TSharedPtr<FJsonValue>> Items;
+	Items.Add(MakeShared<FJsonValueObject>(Item));
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetArrayField(TEXT("items"), Items);
+	MCPSetRollback(Result, TEXT("bulk_set_asset_properties"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), false);
 
 	return MCPResult(Result);
 }
@@ -904,7 +999,9 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportTextureBatch(const TSharedPtr<FJson
 	for (FGCRootScope* G : Roots) delete G;
 
 	auto Result = MCPSuccess();
-	MCPSetCreated(Result);
+	// Guarded: a batch that produced nothing used to report created:true.
+	if (Imported > 0) MCPSetCreated(Result);
+	Result->SetBoolField(TEXT("unchanged"), Imported == 0);
 	Result->SetNumberField(TEXT("requested"), Items->Num());
 	Result->SetNumberField(TEXT("imported"), Imported);
 	Result->SetNumberField(TEXT("failed"), Items->Num() - Imported);
@@ -915,6 +1012,37 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportTextureBatch(const TSharedPtr<FJson
 		RecArray.Add(MakeShared<FJsonValueObject>(Rec));
 	}
 	Result->SetArrayField(TEXT("items"), RecArray);
+
+	// Rollback: delete exactly the assets this call produced. Lossy, because
+	// entries default to replaceExisting=true: where an import landed on a
+	// texture that was already there, deleting it removes the asset instead of
+	// restoring the version the import overwrote.
+	TArray<TSharedPtr<FJsonValue>> ImportedForRollback;
+	for (const TSharedPtr<FJsonObject>& Rec : ItemRecords)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Produced = nullptr;
+		if (Rec->TryGetArrayField(TEXT("importedAssets"), Produced) && Produced)
+		{
+			for (const TSharedPtr<FJsonValue>& P : *Produced) ImportedForRollback.Add(P);
+		}
+	}
+	if (ImportedForRollback.Num() > 0)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetArrayField(TEXT("assetPaths"), ImportedForRollback);
+		MCPSetRollback(Result, TEXT("delete_asset_batch"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The inverse deletes the assets this import produced. Two limits. An entry that landed on an existing texture ")
+			TEXT("(replaceExisting defaults to true) had its previous content overwritten, and deleting the asset does not bring ")
+			TEXT("that back. And the delete runs with the default force=false, so it refuses any imported texture that something ")
+			TEXT("outside the rollback still references, and reports that rather than removing it."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"), TEXT("No asset was produced, so there is nothing to undo."));
+	}
 	return MCPResult(Result);
 }
 
@@ -1029,12 +1157,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportTexture(const TSharedPtr<FJsonObjec
 		}
 	}
 
-	if (ImportedPaths.Num() == 1)
-	{
-		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
-		Payload->SetStringField(TEXT("assetPath"), ImportedPaths[0]->AsString());
-		MCPSetRollback(Result, TEXT("delete_asset"), Payload);
-	}
+	EmitImportedAssetsRollback(Result, ImportedPaths);
 
 	return MCPResult(Result);
 }
@@ -1062,7 +1185,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::CreateCurveTable(const TSharedPtr<FJsonOb
 			{
 				FString ExistingAssetPath;
 				ExistingObj->TryGetStringField(TEXT("path"), ExistingAssetPath);
-				if (UCurveTable* Existing = LoadObject<UCurveTable>(nullptr, *ExistingAssetPath))
+				if (UCurveTable* Existing = LoadAssetByPath<UCurveTable>(ExistingAssetPath))
 				{
 					ExistingObj->SetStringField(TEXT("assetPath"), Existing->GetPathName());
 					ExistingObj->SetStringField(TEXT("curveType"), CurveTableModeName(Existing->GetCurveTableMode()));
@@ -1168,8 +1291,16 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportCurveTable(const TSharedPtr<FJsonOb
 	const FString InterpRaw = OptionalString(Params, TEXT("interpMode"), TEXT("linear"));
 	if (!ParseCurveInterpMode(InterpRaw, InterpMode))
 	{
-		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, or cubic."), *InterpRaw));
+		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, cubic or none."), *InterpRaw));
 	}
+
+	// CreateTableFrom*String empties the table first, so the rows that are
+	// there now are the only record of the pre-call state. UCurveTable's own
+	// JSON writer is the reader's counterpart, so the snapshot replays through
+	// this same action.
+	const int32 PriorRowCount = Table->GetRowMap().Num();
+	const ECurveTableMode PriorMode = Table->GetCurveTableMode();
+	const FString PriorJson = PriorRowCount > 0 ? Table->GetTableAsJSON() : FString();
 
 	TArray<FString> Problems;
 	if (Format == TEXT("json"))
@@ -1197,6 +1328,11 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportCurveTable(const TSharedPtr<FJsonOb
 		Result->SetStringField(TEXT("assetPath"), AssetPath);
 		Result->SetArrayField(TEXT("errors"), Errors);
 		Result->SetStringField(TEXT("error"), FString::Printf(TEXT("CurveTable import completed with %d problem(s)"), Problems.Num()));
+		// The importer emptied the table before it hit these problems, so this
+		// failure is MORE destructive than the success path, not less. The
+		// snapshot is the only way back and it is already in hand.
+		Result->SetNumberField(TEXT("rowCount"), Table->GetRowMap().Num());
+		EmitPriorCurveTableRollback(Result, AssetPath, PriorJson, PriorRowCount, PriorMode);
 		return MCPResult(Result);
 	}
 
@@ -1208,6 +1344,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportCurveTable(const TSharedPtr<FJsonOb
 	Result->SetStringField(TEXT("format"), Format);
 	Result->SetStringField(TEXT("curveType"), CurveTableModeName(Table->GetCurveTableMode()));
 	Result->SetNumberField(TEXT("rowCount"), Table->GetRowMap().Num());
+
+	EmitPriorCurveTableRollback(Result, AssetPath, PriorJson, PriorRowCount, PriorMode);
 	return MCPResult(Result);
 }
 
@@ -1233,7 +1371,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::AddCurveTableRow(const TSharedPtr<FJsonOb
 	const FString InterpRaw = OptionalString(Params, TEXT("interpMode"), TEXT("linear"));
 	if (!ParseCurveInterpMode(InterpRaw, InterpMode))
 	{
-		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, or cubic."), *InterpRaw));
+		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, cubic or none."), *InterpRaw));
 	}
 
 	FString CurveType = OptionalString(Params, TEXT("curveType"), OptionalString(Params, TEXT("mode")));
@@ -1257,6 +1395,11 @@ TSharedPtr<FJsonValue> FAssetHandlers::AddCurveTableRow(const TSharedPtr<FJsonOb
 		return MCPError(TEXT("Cannot add a simple row to a rich CurveTable."));
 	}
 
+	// Adding the first row also moves the table off ECurveTableMode::Empty, and
+	// RemoveRow does not move it back: only EmptyTable resets the mode, and no
+	// action calls it. So the inverse is exact for every row but the first.
+	const bool bTableWasEmptyMode = Table->GetCurveTableMode() == ECurveTableMode::Empty;
+
 	if (bRich)
 	{
 		Table->AddRichCurve(RowKey);
@@ -1275,6 +1418,22 @@ TSharedPtr<FJsonValue> FAssetHandlers::AddCurveTableRow(const TSharedPtr<FJsonOb
 	Result->SetStringField(TEXT("rowName"), RowName);
 	Result->SetStringField(TEXT("curveType"), CurveTableModeName(Table->GetCurveTableMode()));
 	Result->SetNumberField(TEXT("rowCount"), Table->GetRowMap().Num());
+
+	// The row is created empty, so removing it takes the table back to where it
+	// was, with one exception handled below.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("rowName"), RowName);
+	MCPSetRollback(Result, TEXT("remove_curvetable_row"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), bTableWasEmptyMode);
+	if (bTableWasEmptyMode)
+	{
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("This was the first row, so it also set the table's curve mode from empty to %s. The inverse removes the row, ")
+			TEXT("but only EmptyTable resets that mode and no action calls it, so the table stays typed and will refuse a row of ")
+			TEXT("the other curve type afterwards."),
+			*CurveTableModeName(Table->GetCurveTableMode())));
+	}
 	return MCPResult(Result);
 }
 
@@ -1296,6 +1455,19 @@ TSharedPtr<FJsonValue> FAssetHandlers::RemoveCurveTableRow(const TSharedPtr<FJso
 		return MCPResult(Result);
 	}
 
+	// The keys go with the row, and add_curvetable_row only puts an empty row
+	// back, so hand them to the caller as well as naming the loss below.
+	const ECurveTableMode PriorMode = Table->GetCurveTableMode();
+	FRealCurve* const PriorCurve = GetCurveTableRow(Table, RowName);
+	const TArray<TSharedPtr<FJsonValue>> RemovedKeys = CurveKeysToJson(PriorCurve, PriorMode);
+	// A simple curve's interpolation mode is a property of the row, not of its
+	// keys, and add_curvetable_row takes it, so it does not have to be lost.
+	FString PriorSimpleInterp;
+	if (PriorMode == ECurveTableMode::SimpleCurves && PriorCurve)
+	{
+		PriorSimpleInterp = CurveInterpModeName(static_cast<FSimpleCurve*>(PriorCurve)->GetKeyInterpMode());
+	}
+
 	Table->RemoveRow(RowKey);
 	SaveCurveTableChange(Table);
 
@@ -1304,6 +1476,23 @@ TSharedPtr<FJsonValue> FAssetHandlers::RemoveCurveTableRow(const TSharedPtr<FJso
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("rowName"), RowName);
 	Result->SetNumberField(TEXT("rowCount"), Table->GetRowMap().Num());
+	Result->SetArrayField(TEXT("removedKeys"), RemovedKeys);
+
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("rowName"), RowName);
+	if (PriorMode == ECurveTableMode::RichCurves)       Payload->SetStringField(TEXT("curveType"), TEXT("rich"));
+	else if (PriorMode == ECurveTableMode::SimpleCurves) Payload->SetStringField(TEXT("curveType"), TEXT("simple"));
+	if (!PriorSimpleInterp.IsEmpty()) Payload->SetStringField(TEXT("interpMode"), PriorSimpleInterp);
+	MCPSetRollback(Result, TEXT("add_curvetable_row"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), RemovedKeys.Num() > 0);
+	if (RemovedKeys.Num() > 0)
+	{
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("The inverse puts the row back under the same name and curve type, but empty: add_curvetable_row does not take keys, ")
+			TEXT("so the %d key(s) this call removed do not come back. They are in removedKeys, and asset(set_curvetable_keys) replays them."),
+			RemovedKeys.Num()));
+	}
 	return MCPResult(Result);
 }
 
@@ -1345,6 +1534,23 @@ TSharedPtr<FJsonValue> FAssetHandlers::RenameCurveTableRow(const TSharedPtr<FJso
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("oldName"), OldName);
 	Result->SetStringField(TEXT("newName"), NewName);
+
+	// Self-inverse: rename back. The row keeps its curve either way.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("oldName"), NewName);
+	Payload->SetStringField(TEXT("newName"), OldName);
+	MCPSetRollback(Result, TEXT("rename_curvetable_row"), Payload);
+	// Declared lossy for the same row-position effect rename_datatable_row
+	// declares, and for the conservative reason: UCurveTable::RenameRow is
+	// ENGINE_API with no implementation in the installed tree, so whether it
+	// keeps the row's place in the row map is not established here. Claiming
+	// an exact inverse would be asserting the half that has not been checked.
+	Result->SetBoolField(TEXT("rollbackLossy"), true);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The inverse restores the row name and its curve. Whether the row returns to its original position in the row map ")
+		TEXT("is not established: UCurveTable::RenameRow's implementation is not in the installed engine tree, and the DataTable ")
+		TEXT("equivalent is known to move a renamed row to the end."));
 	return MCPResult(Result);
 }
 
@@ -1392,6 +1598,19 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetCurveTableKeys(const TSharedPtr<FJsonO
 		return MCPError(TEXT("Missing keys array. Each key is { time, value, interpMode? }."));
 	}
 
+	// This replaces the row's whole key list, so the list it is about to
+	// replace is the inverse call's payload, in the { time, value, interpMode,
+	// arriveTangent?, leaveTangent? } shape read back in below.
+	//
+	// That shape is everything a simple curve has, and less than a rich one
+	// has: FRichCurveKey also carries TangentMode, TangentWeightMode and the
+	// two tangent weights, and the rich branch below rebuilds each key with
+	// FRichCurveKey(Time, Value), whose defaults are RCTM_Auto,
+	// RCTWM_WeightedNone and zero weights. So a rich replay resets break and
+	// user tangent modes and every weight. Flagged rather than silently lost.
+	const bool bPriorRich = Table->GetCurveTableMode() == ECurveTableMode::RichCurves;
+	const TArray<TSharedPtr<FJsonValue>> PriorKeys = CurveKeysToJson(Curve, Table->GetCurveTableMode());
+
 	if (Table->GetCurveTableMode() == ECurveTableMode::SimpleCurves)
 	{
 		FSimpleCurve* Simple = static_cast<FSimpleCurve*>(Curve);
@@ -1415,7 +1634,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetCurveTableKeys(const TSharedPtr<FJsonO
 			if ((*KeyObj)->TryGetStringField(TEXT("interpMode"), InterpRaw))
 			{
 				ERichCurveInterpMode Parsed = RCIM_Linear;
-				if (!ParseCurveInterpMode(InterpRaw, Parsed)) return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'."), *InterpRaw));
+				if (!ParseCurveInterpMode(InterpRaw, Parsed)) return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, cubic or none."), *InterpRaw));
 				if (Parsed == RCIM_Cubic) return MCPError(TEXT("Simple CurveTables cannot use cubic interpolation."));
 				if (bSawInterp && Parsed != SharedInterp) return MCPError(TEXT("Simple CurveTables require one shared interpMode for all keys."));
 				SharedInterp = Parsed;
@@ -1448,7 +1667,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetCurveTableKeys(const TSharedPtr<FJsonO
 			FString InterpRaw;
 			if ((*KeyObj)->TryGetStringField(TEXT("interpMode"), InterpRaw) && !ParseCurveInterpMode(InterpRaw, Interp))
 			{
-				return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'."), *InterpRaw));
+				return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, cubic or none."), *InterpRaw));
 			}
 			FRichCurveKey Key((float)Time, (float)Value);
 			Key.InterpMode = Interp;
@@ -1473,6 +1692,13 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetCurveTableKeys(const TSharedPtr<FJsonO
 	Result->SetStringField(TEXT("rowName"), RowName);
 	Result->SetStringField(TEXT("curveType"), CurveTableModeName(Table->GetCurveTableMode()));
 	Result->SetNumberField(TEXT("keyCount"), KeyValues->Num());
+
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("rowName"), RowName);
+	Payload->SetArrayField(TEXT("keys"), PriorKeys);
+	MCPSetRollback(Result, TEXT("set_curvetable_keys"), Payload);
+	EmitCurveKeyReplayCaveat(Result, bPriorRich, PriorKeys.Num());
 	return MCPResult(Result);
 }
 
@@ -1501,9 +1727,17 @@ TSharedPtr<FJsonValue> FAssetHandlers::AddCurveTableKey(const TSharedPtr<FJsonOb
 	const FString InterpRaw = OptionalString(Params, TEXT("interpMode"), TEXT("linear"));
 	if (!ParseCurveInterpMode(InterpRaw, InterpMode))
 	{
-		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, or cubic."), *InterpRaw));
+		return MCPError(FString::Printf(TEXT("Unknown interpMode '%s'. Use linear, constant, cubic or none."), *InterpRaw));
 	}
 	const float Tolerance = (float)OptionalNumber(Params, TEXT("keyTimeTolerance"), UE_KINDA_SMALL_NUMBER);
+
+	// UpdateOrAddKey either adds a key or overwrites the one already at that
+	// time, so neither "remove the key" nor "write the old value" is the
+	// inverse on its own. The row's whole prior key list is, and
+	// set_curvetable_keys takes exactly that, with the rich-curve caveat
+	// EmitCurveKeyReplayCaveat states.
+	const bool bPriorRich = Table->GetCurveTableMode() == ECurveTableMode::RichCurves;
+	const TArray<TSharedPtr<FJsonValue>> PriorKeys = CurveKeysToJson(Curve, Table->GetCurveTableMode());
 
 	if (Table->GetCurveTableMode() == ECurveTableMode::SimpleCurves)
 	{
@@ -1532,6 +1766,13 @@ TSharedPtr<FJsonValue> FAssetHandlers::AddCurveTableKey(const TSharedPtr<FJsonOb
 	Result->SetNumberField(TEXT("time"), Time);
 	Result->SetNumberField(TEXT("value"), Value);
 	Result->SetStringField(TEXT("interpMode"), CurveInterpModeName(InterpMode));
+
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("rowName"), RowName);
+	Payload->SetArrayField(TEXT("keys"), PriorKeys);
+	MCPSetRollback(Result, TEXT("set_curvetable_keys"), Payload);
+	EmitCurveKeyReplayCaveat(Result, bPriorRich, PriorKeys.Num());
 	return MCPResult(Result);
 }
 
@@ -1552,7 +1793,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::CreateDataTable(const TSharedPtr<FJsonObj
 
 	// Find the row struct type
 	UScriptStruct* ScriptStruct = nullptr;
-	ScriptStruct = LoadObject<UScriptStruct>(nullptr, *RowStruct);
+	ScriptStruct = LoadAssetByPath<UScriptStruct>(RowStruct);
 	if (!ScriptStruct)
 	{
 		for (TObjectIterator<UScriptStruct> It; It; ++It)
@@ -1583,7 +1824,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::CreateDataTable(const TSharedPtr<FJsonObj
 			{
 				FString ExistingAssetPath;
 				ExistingObj->TryGetStringField(TEXT("path"), ExistingAssetPath);
-				if (UDataTable* Existing = LoadObject<UDataTable>(nullptr, *ExistingAssetPath))
+				if (UDataTable* Existing = LoadAssetByPath<UDataTable>(ExistingAssetPath))
 				{
 					ExistingObj->SetStringField(TEXT("assetPath"), Existing->GetPathName());
 					ExistingObj->SetStringField(TEXT("rowStruct"), Existing->RowStruct ? Existing->RowStruct->GetName() : TEXT(""));
@@ -1612,22 +1853,78 @@ TSharedPtr<FJsonValue> FAssetHandlers::CreateDataTable(const TSharedPtr<FJsonObj
 }
 
 
+namespace
+{
+	// #930: resolve the DataTable parameter the way asset(read) resolves any
+	// asset, so the type-specific actions succeed on every path form the
+	// generic reader already opens. Returns a ready-to-return error, or an
+	// unset pointer on success with OutAssetPath and OutTable filled in.
+	//
+	// The "not a DataTable" message names the class that was found, because
+	// the old wording was also what a caller saw when the path resolved to
+	// nothing at all.
+	TSharedPtr<FJsonValue> LoadDataTableParam(
+		const TSharedPtr<FJsonObject>& Params,
+		FString& OutAssetPath,
+		UDataTable*& OutTable)
+	{
+		if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), OutAssetPath)) return Err;
+
+		TSharedPtr<FJsonValue> LoadError;
+		UObject* Asset = MCPRequireAssetObject(OutAssetPath, LoadError);
+		if (!Asset) return LoadError;
+		OutTable = Cast<UDataTable>(Asset);
+		if (!OutTable)
+		{
+			return MCPAssetWrongTypeError(OutAssetPath, Asset, TEXT("DataTable"));
+		}
+		return nullptr;
+	}
+
+	/** The inverse of a whole-table DataTable import, from the snapshot taken
+	 *  before it ran. Shared by the success and the failure path, because
+	 *  CreateTableFromJSONString empties the table before it reports errors. */
+	void EmitPriorDataTableRollback(
+		TSharedPtr<FJsonObject> Result,
+		const FString& AssetPath,
+		const FString& PriorJson,
+		const int32 PriorRowCount)
+	{
+		if (PriorRowCount > 0)
+		{
+			TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+			Payload->SetStringField(TEXT("assetPath"), AssetPath);
+			Payload->SetStringField(TEXT("jsonString"), PriorJson);
+			MCPSetRollback(Result, TEXT("reimport_datatable"), Payload);
+			// Marked lossy for the same reason its CurveTable twin is: a whole
+			// table replayed through a JSON export only carries what that form
+			// can hold. FText is the known gap, and it is the one this module
+			// already documents (HandlerJsonProperty.h: "FText identity is per
+			// instance"), so a restored FText cell keeps its string and loses
+			// the namespace and key it was authored under.
+			Result->SetBoolField(TEXT("rollbackLossy"), true);
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The inverse replays the table's pre-call JSON export, which carries every row and every field value. ")
+				TEXT("An FText field comes back as its source string under a fresh localization namespace and key rather than ")
+				TEXT("the ones it was authored with, because that identity is per instance and the JSON form does not carry it."));
+		}
+		else
+		{
+			Result->SetBoolField(TEXT("rollbackPossible"), false);
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The table had no rows before this call. Restoring that would mean importing an empty row set, and whether ")
+				TEXT("the engine's DataTable importer accepts one is not established from the installed headers, so no inverse is ")
+				TEXT("emitted rather than one that may report success without emptying the table. ")
+				TEXT("Remove the imported rows with asset(remove_datatable_row)."));
+		}
+	}
+}
+
 TSharedPtr<FJsonValue> FAssetHandlers::ReadDataTable(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
-
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	if (!Asset)
-	{
-		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
-	}
-
-	UDataTable* DataTable = Cast<UDataTable>(Asset);
-	if (!DataTable)
-	{
-		return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
-	}
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 
 	FString RowFilter = OptionalString(Params, TEXT("rowFilter"));
 
@@ -1697,19 +1994,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReadDataTable(const TSharedPtr<FJsonObjec
 TSharedPtr<FJsonValue> FAssetHandlers::ReimportDataTable(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
-
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	if (!Asset)
-	{
-		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
-	}
-
-	UDataTable* DataTable = Cast<UDataTable>(Asset);
-	if (!DataTable)
-	{
-		return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
-	}
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 
 	// Get JSON string from either inline jsonString or from a file path
 	FString JsonString;
@@ -1733,6 +2019,15 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportDataTable(const TSharedPtr<FJsonO
 		}
 	}
 
+	// CreateTableFromJSONString replaces the whole table, so the rows standing
+	// now are the only record of the pre-call state. GetTableAsJSON is the
+	// writer that pairs with that reader, and asset(read_datatable) already
+	// relies on the same export, so the snapshot replays through this action.
+	const int32 PriorRowCount = DataTable->GetRowMap().Num();
+	const FString PriorJson = PriorRowCount > 0
+		? DataTable->GetTableAsJSON(EDataTableExportFlags::UseJsonObjectsForStructs)
+		: FString();
+
 	TArray<FString> Errors = DataTable->CreateTableFromJSONString(JsonString);
 
 	if (Errors.Num() > 0)
@@ -1746,6 +2041,12 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportDataTable(const TSharedPtr<FJsonO
 		ErrResult->SetBoolField(TEXT("success"), false);
 		ErrResult->SetArrayField(TEXT("errors"), ErrorsArray);
 		ErrResult->SetStringField(TEXT("error"), FString::Printf(TEXT("Reimport completed with %d error(s)"), Errors.Num()));
+		// CreateTableFromJSONString emptied the table before it hit these
+		// errors, so this failure is MORE destructive than the success path.
+		// The snapshot is the only way back and it is already in hand.
+		ErrResult->SetStringField(TEXT("assetPath"), AssetPath);
+		ErrResult->SetNumberField(TEXT("rowCount"), DataTable->GetRowMap().Num());
+		EmitPriorDataTableRollback(ErrResult, AssetPath, PriorJson, PriorRowCount);
 		return MCPResult(ErrResult);
 	}
 
@@ -1756,7 +2057,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportDataTable(const TSharedPtr<FJsonO
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetNumberField(TEXT("rowCount"), DataTable->GetRowMap().Num());
 	Result->SetStringField(TEXT("message"), TEXT("DataTable reimported successfully from JSON"));
-	// No rollback: destructive/external - reimport replaces table contents.
+
+	EmitPriorDataTableRollback(Result, AssetPath, PriorJson, PriorRowCount);
 
 	return MCPResult(Result);
 }
@@ -1767,7 +2069,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportDataTable(const TSharedPtr<FJsonO
 TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 	FString RowName;
 	if (auto Err = RequireString(Params, TEXT("rowName"), RowName)) return Err;
 
@@ -1785,12 +2088,6 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObj
 		return MCPError(TEXT("Missing 'row' (or 'fields'/'data') JSON object with the row struct fields"));
 	}
 
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	UDataTable* DataTable = Cast<UDataTable>(Asset);
-	if (!DataTable)
-	{
-		return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
-	}
 	const UScriptStruct* RowStruct = DataTable->GetRowStruct();
 	if (!RowStruct)
 	{
@@ -1798,35 +2095,19 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObj
 	}
 
 	const FName RowKey(*RowName);
-	const TMap<FName, uint8*>& RowMap = DataTable->GetRowMap();
-	const bool bExisted = RowMap.Contains(RowKey);
+	uint8* const* ExistingRow = DataTable->GetRowMap().Find(RowKey);
+	const bool bExisted = ExistingRow != nullptr && *ExistingRow != nullptr;
 
-	// Snapshot the prior row (if any) for rollback / idempotency.
-	FString PrevExport;
-	if (bExisted)
-	{
-		uint8* PrevPtr = *RowMap.Find(RowKey);
-		RowStruct->ExportText(PrevExport, PrevPtr, PrevPtr, nullptr, PPF_None, nullptr);
-	}
-
-	// Allocate a row buffer and apply fields via MCPJsonProperty so dicts/
-	// arrays/asset paths/gameplay tags all work.
-	const int32 StructSize = RowStruct->GetStructureSize();
-	const int32 MinAlign = RowStruct->GetMinAlignment();
-	uint8* NewRow = (uint8*)FMemory::Malloc(StructSize, MinAlign);
-	RowStruct->InitializeStruct(NewRow);
-
-	// Seed from the prior row so partial JSON only updates the named fields.
-	if (bExisted)
-	{
-		uint8* PrevPtr = *RowMap.Find(RowKey);
-		RowStruct->CopyScriptStruct(NewRow, PrevPtr);
-	}
-
-	FString SetErr;
-	bool bOk = true;
+	// Resolve every named field before a single byte is written. An unknown
+	// field name used to be discovered half way through the loop, after
+	// earlier fields had already been applied.
+	TArray<TPair<FProperty*, TSharedPtr<FJsonValue>>> Writes;
+	Writes.Reserve((*RowObj)->Values.Num());
 	for (const auto& Pair : (*RowObj)->Values)
 	{
+		// FJsonObject::Values is not keyed by FString on UE 5.8, so the key has
+		// to be materialised before it can be compared with a property name.
+		// FString(*Pair.Key) is the idiom the rest of this module already uses.
 		const FString FieldName(*Pair.Key);
 		FProperty* FieldProp = nullptr;
 		for (TFieldIterator<FProperty> It(RowStruct); It; ++It)
@@ -1839,31 +2120,151 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObj
 		}
 		if (!FieldProp)
 		{
-			SetErr = FString::Printf(TEXT("row struct '%s' has no field '%s'"), *RowStruct->GetName(), *FieldName);
-			bOk = false;
-			break;
+			return MCPError(FString::Printf(
+				TEXT("row struct '%s' has no field '%s'"), *RowStruct->GetName(), *Pair.Key));
 		}
-		void* FieldAddr = FieldProp->ContainerPtrToValuePtr<void>(NewRow);
-		FString E;
-		if (!MCPJsonProperty::SetJsonOnProperty(FieldProp, FieldAddr, Pair.Value, E))
+		Writes.Emplace(FieldProp, Pair.Value);
+	}
+
+	const int32 StructSize = RowStruct->GetStructureSize();
+	const int32 MinAlign = RowStruct->GetMinAlignment();
+
+	// Snapshot the prior row: it is both the rollback record handed back to
+	// the caller and the copy this handler restores if a field write fails
+	// part way through.
+	//
+	// The rollback record carries the prior values of exactly the fields
+	// about to change, as a row payload for set_datatable_row, which is a
+	// method that exists and now merges in place. It used to name
+	// set_datatable_row_raw, which is registered nowhere, so a flow running
+	// with rollback_on_failure could not restore a row at all; and it carried
+	// whole-struct export text produced with the value as its own defaults,
+	// which exports every field as unchanged and yields "()".
+	TSharedPtr<FJsonObject> PrevFields = MakeShared<FJsonObject>();
+	uint8* Backup = nullptr;
+	if (bExisted)
+	{
+		Backup = (uint8*)FMemory::Malloc(StructSize, MinAlign);
+		RowStruct->InitializeStruct(Backup);
+		RowStruct->CopyScriptStruct(Backup, *ExistingRow);
+		for (const TPair<FProperty*, TSharedPtr<FJsonValue>>& Write : Writes)
 		{
-			SetErr = FString::Printf(TEXT("%s: %s"), *FieldName, *E);
+			const void* FieldAddr = Write.Key->ContainerPtrToValuePtr<void>(Backup);
+			PrevFields->SetField(
+				Write.Key->GetAuthoredName(),
+				FMCPJsonSerializer::SerializeValue(FieldAddr, Write.Key));
+		}
+	}
+
+	// #929: an existing row is edited in the memory the table already owns.
+	// Only the named fields are touched, so every other field keeps the exact
+	// bytes it had, whether or not its UPROPERTY declares a default.
+	//
+	// The previous shape reallocated the row (RemoveRow followed by AddRow)
+	// and relied on a CopyScriptStruct seed to carry the untouched fields
+	// across. That seed is one line away from being lost, it moved the row to
+	// the end of the row map on every edit, and UDataTable::RemoveRow closes
+	// an FScopedDataTableChange whose destructor calls
+	// HandleDataTableChanged(NAME_None), which runs
+	// FTableRowBase::OnDataTableChanged against *every* row in the table
+	// rather than the one being edited. A single-cell write should not reach
+	// the other rows at all.
+	uint8* RowData = bExisted ? *ExistingRow : (uint8*)FMemory::Malloc(StructSize, MinAlign);
+	if (!bExisted)
+	{
+		RowStruct->InitializeStruct(RowData);
+	}
+
+	FString SetErr;
+	bool bOk = true;
+	for (const TPair<FProperty*, TSharedPtr<FJsonValue>>& Write : Writes)
+	{
+		void* FieldAddr = Write.Key->ContainerPtrToValuePtr<void>(RowData);
+		FString E;
+		if (!MCPJsonProperty::SetJsonOnProperty(Write.Key, FieldAddr, Write.Value, E))
+		{
+			SetErr = FString::Printf(TEXT("%s: %s"), *Write.Key->GetAuthoredName(), *E);
 			bOk = false;
 			break;
 		}
 	}
 	if (!bOk)
 	{
-		RowStruct->DestroyStruct(NewRow);
-		FMemory::Free(NewRow);
+		if (bExisted)
+		{
+			// Put the row back exactly as it was found.
+			RowStruct->CopyScriptStruct(RowData, Backup);
+			RowStruct->DestroyStruct(Backup);
+			FMemory::Free(Backup);
+		}
+		else
+		{
+			RowStruct->DestroyStruct(RowData);
+			FMemory::Free(RowData);
+		}
 		return MCPError(SetErr);
 	}
 
-	// AddRow takes the struct buffer ownership (copies, manages lifetime).
-	DataTable->RemoveRow(RowKey);
-	DataTable->AddRow(RowKey, *reinterpret_cast<FTableRowBase*>(NewRow));
-	RowStruct->DestroyStruct(NewRow);
-	FMemory::Free(NewRow);
+	if (!bExisted)
+	{
+		// AddRow copies the buffer and owns the copy from here on.
+		DataTable->AddRow(RowKey, *reinterpret_cast<FTableRowBase*>(RowData));
+		RowStruct->DestroyStruct(RowData);
+		FMemory::Free(RowData);
+		RowData = nullptr;
+	}
+
+	// #935: read the row back out of the table and check that every field the
+	// caller named holds what was asked for, before anything is saved. This
+	// reads the table's own memory, not the buffer that was written, so a
+	// value lost in the copy into the table is caught here too.
+	uint8* const* StoredRow = DataTable->GetRowMap().Find(RowKey);
+	if (!StoredRow || !*StoredRow)
+	{
+		if (bExisted)
+		{
+			RowStruct->DestroyStruct(Backup);
+			FMemory::Free(Backup);
+		}
+		return MCPError(FString::Printf(
+			TEXT("Row '%s' is missing from '%s' after the write. Nothing was saved."),
+			*RowName, *AssetPath));
+	}
+	for (const TPair<FProperty*, TSharedPtr<FJsonValue>>& Write : Writes)
+	{
+		const void* FieldAddr = Write.Key->ContainerPtrToValuePtr<void>(*StoredRow);
+		FString Detail;
+		if (MCPJsonProperty::VerifyJsonOnProperty(Write.Key, FieldAddr, Write.Value, Detail))
+		{
+			continue;
+		}
+
+		// Undo the whole call. A verified-bad write is not a partial success.
+		if (bExisted)
+		{
+			RowStruct->CopyScriptStruct(*StoredRow, Backup);
+			RowStruct->DestroyStruct(Backup);
+			FMemory::Free(Backup);
+			DataTable->HandleDataTableChanged(RowKey);
+		}
+		else
+		{
+			DataTable->RemoveRow(RowKey);
+		}
+		return MCPError(FString::Printf(
+			TEXT("Field '%s' on row '%s' did not store the requested value: %s. The row was left unchanged."),
+			*Write.Key->GetAuthoredName(), *RowName, *Detail));
+	}
+
+	if (bExisted)
+	{
+		RowStruct->DestroyStruct(Backup);
+		FMemory::Free(Backup);
+		Backup = nullptr;
+		// The table's own row memory was edited, so name the row that changed
+		// and only its hook runs.
+		DataTable->HandleDataTableChanged(RowKey);
+	}
 
 	DataTable->MarkPackageDirty();
 	UEditorAssetLibrary::SaveLoadedAsset(DataTable, /*bOnlyIfIsDirty*/ true);
@@ -1880,8 +2281,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObj
 		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 		Payload->SetStringField(TEXT("assetPath"), AssetPath);
 		Payload->SetStringField(TEXT("rowName"), RowName);
-		Payload->SetStringField(TEXT("rowExport"), PrevExport);
-		MCPSetRollback(Result, TEXT("set_datatable_row_raw"), Payload);
+		Payload->SetObjectField(TEXT("row"), PrevFields);
+		MCPSetRollback(Result, TEXT("set_datatable_row"), Payload);
 	}
 	else
 	{
@@ -1899,16 +2300,11 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableRow(const TSharedPtr<FJsonObj
 TSharedPtr<FJsonValue> FAssetHandlers::RemoveDataTableRow(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 	FString RowName;
 	if (auto Err = RequireString(Params, TEXT("rowName"), RowName)) return Err;
 
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
-	UDataTable* DataTable = Cast<UDataTable>(Asset);
-	if (!DataTable)
-	{
-		return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
-	}
 	const FName RowKey(*RowName);
 	if (!DataTable->GetRowMap().Contains(RowKey))
 	{
@@ -1917,6 +2313,28 @@ TSharedPtr<FJsonValue> FAssetHandlers::RemoveDataTableRow(const TSharedPtr<FJson
 		Noop->SetStringField(TEXT("assetPath"), AssetPath);
 		Noop->SetStringField(TEXT("rowName"), RowName);
 		return MCPResult(Noop);
+	}
+
+	// Snapshot every field before the row goes, in the shape set_datatable_row
+	// reads back as its `row` object. That is the same serializer that call
+	// uses to build its own inverse payload, so the round trip is the one the
+	// upsert path already relies on.
+	TSharedPtr<FJsonObject> PrevFields = MakeShared<FJsonObject>();
+	if (const UScriptStruct* RowStruct = DataTable->GetRowStruct())
+	{
+		if (uint8* const* RowPtr = DataTable->GetRowMap().Find(RowKey))
+		{
+			if (*RowPtr)
+			{
+				for (TFieldIterator<FProperty> It(RowStruct); It; ++It)
+				{
+					FProperty* Prop = *It;
+					PrevFields->SetField(
+						Prop->GetAuthoredName(),
+						FMCPJsonSerializer::SerializeValue(Prop->ContainerPtrToValuePtr<void>(*RowPtr), Prop));
+				}
+			}
+		}
 	}
 
 	DataTable->RemoveRow(RowKey);
@@ -1928,6 +2346,18 @@ TSharedPtr<FJsonValue> FAssetHandlers::RemoveDataTableRow(const TSharedPtr<FJson
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("rowName"), RowName);
 	Result->SetNumberField(TEXT("rowCount"), DataTable->GetRowMap().Num());
+
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("rowName"), RowName);
+	Payload->SetObjectField(TEXT("row"), PrevFields);
+	MCPSetRollback(Result, TEXT("set_datatable_row"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), true);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The inverse recreates the row and writes back each field's value. Two things do not come back. The row is appended ")
+		TEXT("to the end of the row map rather than returned to its original position, because the DataTable API has no way to ")
+		TEXT("insert at an index. And an FText field comes back as its source string under a fresh localization namespace and key: ")
+		TEXT("that identity is per instance and the JSON form the value travels in does not carry it."));
 	return MCPResult(Result);
 }
 
@@ -1936,12 +2366,11 @@ TSharedPtr<FJsonValue> FAssetHandlers::RemoveDataTableRow(const TSharedPtr<FJson
 TSharedPtr<FJsonValue> FAssetHandlers::GetDataTableRow(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 	FString RowName;
 	if (auto Err = RequireString(Params, TEXT("rowName"), RowName)) return Err;
 
-	UDataTable* DataTable = Cast<UDataTable>(UEditorAssetLibrary::LoadAsset(AssetPath));
-	if (!DataTable) return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
 	const UScriptStruct* RowStruct = DataTable->GetRowStruct();
 	if (!RowStruct) return MCPError(TEXT("DataTable has no row struct"));
 
@@ -1968,8 +2397,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::GetDataTableRow(const TSharedPtr<FJsonObj
 }
 
 // #535: write a single field on a single row. Thin wrapper over the row-merge
-// upsert (SetDataTableRow), which seeds from the existing row so only the named
-// cell changes. Params: assetPath, rowName, fieldName, value.
+// upsert (SetDataTableRow), which edits the existing row in place so only the
+// named cell changes. Params: assetPath, rowName, fieldName, value.
 TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableCell(const TSharedPtr<FJsonObject>& Params)
 {
 	FString FieldName;
@@ -1983,11 +2412,10 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableCell(const TSharedPtr<FJsonOb
 	// Build a one-field row object and delegate to the row upsert, which
 	// requires the row to exist for a cell edit (no accidental row creation).
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 	FString RowName;
 	if (auto Err = RequireString(Params, TEXT("rowName"), RowName)) return Err;
-	UDataTable* DataTable = Cast<UDataTable>(UEditorAssetLibrary::LoadAsset(AssetPath));
-	if (!DataTable) return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
 	if (!DataTable->GetRowMap().Contains(FName(*RowName)))
 	{
 		return MCPError(FString::Printf(TEXT("Row not found: %s (use set_datatable_row to create it)"), *RowName));
@@ -2007,14 +2435,13 @@ TSharedPtr<FJsonValue> FAssetHandlers::SetDataTableCell(const TSharedPtr<FJsonOb
 TSharedPtr<FJsonValue> FAssetHandlers::RenameDataTableRow(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 	FString OldName;
 	if (auto Err = RequireStringAlt(Params, TEXT("oldName"), TEXT("rowName"), OldName)) return Err;
 	FString NewName;
 	if (auto Err = RequireString(Params, TEXT("newName"), NewName)) return Err;
 
-	UDataTable* DataTable = Cast<UDataTable>(UEditorAssetLibrary::LoadAsset(AssetPath));
-	if (!DataTable) return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
 	const UScriptStruct* RowStruct = DataTable->GetRowStruct();
 	if (!RowStruct) return MCPError(TEXT("DataTable has no row struct"));
 
@@ -2054,6 +2481,17 @@ TSharedPtr<FJsonValue> FAssetHandlers::RenameDataTableRow(const TSharedPtr<FJson
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("oldName"), OldName);
 	Result->SetStringField(TEXT("newName"), NewName);
+
+	// Self-inverse: rename back. The field values travel with the row.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("assetPath"), AssetPath);
+	Payload->SetStringField(TEXT("oldName"), NewName);
+	Payload->SetStringField(TEXT("newName"), OldName);
+	MCPSetRollback(Result, TEXT("rename_datatable_row"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), true);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("A rename is an add followed by a remove, so this call already moved the row to the end of the row map. ")
+		TEXT("The inverse restores the name and every field value; it cannot restore the original position."));
 	return MCPResult(Result);
 }
 
@@ -2063,7 +2501,8 @@ TSharedPtr<FJsonValue> FAssetHandlers::RenameDataTableRow(const TSharedPtr<FJson
 TSharedPtr<FJsonValue> FAssetHandlers::FillDataTableFromJson(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
-	if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), AssetPath)) return Err;
+	UDataTable* DataTable = nullptr;
+	if (auto Err = LoadDataTableParam(Params, AssetPath, DataTable)) return Err;
 
 	const TSharedPtr<FJsonObject>* RowsObj = nullptr;
 	TSharedPtr<FJsonObject> ParsedRows;
@@ -2085,8 +2524,6 @@ TSharedPtr<FJsonValue> FAssetHandlers::FillDataTableFromJson(const TSharedPtr<FJ
 		return MCPError(TEXT("Missing 'rows' object (or 'jsonString') mapping rowName -> {field: value}"));
 	}
 
-	UDataTable* DataTable = Cast<UDataTable>(UEditorAssetLibrary::LoadAsset(AssetPath));
-	if (!DataTable) return MCPError(FString::Printf(TEXT("Asset is not a DataTable: %s"), *AssetPath));
 	const UScriptStruct* RowStruct = DataTable->GetRowStruct();
 	if (!RowStruct) return MCPError(TEXT("DataTable has no row struct"));
 
@@ -2132,16 +2569,14 @@ namespace
 	{
 		if (auto Err = RequireStringAlt(Params, TEXT("path"), TEXT("assetPath"), OutAssetPath)) return Err;
 
-		UObject* Asset = UEditorAssetLibrary::LoadAsset(OutAssetPath);
-		if (!Asset)
-		{
-			return MCPError(FString::Printf(TEXT("Asset not found: %s"), *OutAssetPath));
-		}
+		TSharedPtr<FJsonValue> LoadError;
+		UObject* Asset = MCPRequireAssetObject(OutAssetPath, LoadError);
+		if (!Asset) return LoadError;
 
 		OutStringTable = Cast<UStringTable>(Asset);
 		if (!OutStringTable)
 		{
-			return MCPError(FString::Printf(TEXT("Asset is not a StringTable: %s"), *OutAssetPath));
+			return MCPAssetWrongTypeError(OutAssetPath, Asset, TEXT("StringTable"));
 		}
 		return nullptr;
 	}
@@ -2222,7 +2657,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::CreateStringTable(const TSharedPtr<FJsonO
 			{
 				FString ExistingAssetPath;
 				ExistingObj->TryGetStringField(TEXT("path"), ExistingAssetPath);
-				if (UStringTable* Existing = LoadObject<UStringTable>(nullptr, *ExistingAssetPath))
+				if (UStringTable* Existing = LoadAssetByPath<UStringTable>(ExistingAssetPath))
 				{
 					SetStringTableInfoFields(ExistingObj, Existing);
 				}
@@ -2454,6 +2889,18 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportStringTable(const TSharedPtr<FJsonO
 	TArray<TSharedPtr<FJsonValue>> BeforeKeys;
 	const int32 BeforeCount = AppendStringTableEntries(StringTable, TEXT(""), BeforeEntries, BeforeKeys, false);
 
+	// The source string of every key, kept only long enough to work out which
+	// ones this import actually overwrote or dropped. Serialising the whole
+	// pre-call table into the response would put a localization table of
+	// thousands of entries on the wire on every call.
+	TMap<FString, FString> BeforeStrings;
+	StringTable->GetStringTable()->EnumerateKeysAndSourceStrings(
+		[&BeforeStrings](const FTextKey& Key, const FString& SourceString) -> bool
+		{
+			BeforeStrings.Add(Key.ToString(), SourceString);
+			return true;
+		});
+
 	StringTable->Modify(true);
 #if UE_MCP_HAS_5_8_API
 	const bool bImported = StringTable->GetMutableStringTable()->ImportStringsFromCSVFile(FilePath);
@@ -2478,6 +2925,306 @@ TSharedPtr<FJsonValue> FAssetHandlers::ImportStringTable(const TSharedPtr<FJsonO
 	Result->SetNumberField(TEXT("entryCountBefore"), BeforeCount);
 	Result->SetNumberField(TEXT("entryCountAfter"), AfterCount);
 	Result->SetArrayField(TEXT("keys"), Keys);
+
+	// Only the keys this import changed, matching what import_stringtable_csv
+	// reports. An untouched key needs nothing replayed, so carrying it here
+	// would be payload for payload's sake.
+	TSharedPtr<FJsonObject> PreviousEntries = MakeShared<FJsonObject>();
+	StringTable->GetStringTable()->EnumerateKeysAndSourceStrings(
+		[&BeforeStrings, &PreviousEntries](const FTextKey& Key, const FString& SourceString) -> bool
+		{
+			const FString KeyString = Key.ToString();
+			if (const FString* Previous = BeforeStrings.Find(KeyString))
+			{
+				if (!Previous->Equals(SourceString, ESearchCase::CaseSensitive))
+				{
+					PreviousEntries->SetStringField(KeyString, *Previous);
+				}
+				BeforeStrings.Remove(KeyString);
+			}
+			return true;
+		});
+	// Whatever is left was in the table before and is not in it now.
+	for (const TPair<FString, FString>& Dropped : BeforeStrings)
+	{
+		PreviousEntries->SetStringField(Dropped.Key, Dropped.Value);
+	}
+	Result->SetObjectField(TEXT("previousEntries"), PreviousEntries);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The importer merges the file into the table, overwriting the source string of every key it carries. ")
+		TEXT("The bridge writes String Table entries one key at a time (set_stringtable_entry, remove_stringtable_entry), ")
+		TEXT("so restoring N entries takes N calls and a rollback record is a single call. previousEntries carries the ")
+		TEXT("pre-call sourceString of exactly the keys this import overwrote or dropped, which is what a caller replays by hand."));
+	return MCPResult(Result);
+}
+
+// ---------------------------------------------------------------------------
+// import_stringtable_csv (#978)
+//
+// String Tables could be created and inspected but not refreshed from a CSV
+// source with any confidence, so a user kept the CSV as the canonical copy and
+// ran a custom editor script instead. This is the same engine importer
+// FStringTable exposes, wrapped so the caller gets the three things the script
+// was written to provide: the CSV is proved to parse and to carry the expected
+// keys BEFORE the asset is touched, the result names exactly which keys were
+// added, updated and removed, and the save is reported rather than assumed.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+	/** Every key and source string in a table, as a plain map. */
+	void MCPSnapshotStringTable(const UStringTable* Table, TMap<FString, FString>& Out)
+	{
+		Out.Reset();
+		if (!Table) return;
+		Table->GetStringTable()->EnumerateKeysAndSourceStrings(
+			[&Out](const FTextKey& Key, const FString& SourceString) -> bool
+			{
+				Out.Add(Key.ToString(), SourceString);
+				return true;
+			});
+	}
+
+	/** Run the engine's CSV importer over Table, on whichever engine this is. */
+	bool MCPImportStringTableCsvFile(UStringTable* Table, const FString& FilePath)
+	{
+		if (!Table) return false;
+#if UE_MCP_HAS_5_8_API
+		return Table->GetMutableStringTable()->ImportStringsFromCSVFile(FilePath);
+#else
+		return Table->GetMutableStringTable()->ImportStrings(FilePath);
+#endif
+	}
+
+	TArray<TSharedPtr<FJsonValue>> MCPSortedKeysToJson(const TArray<FString>& Keys)
+	{
+		TArray<FString> Sorted = Keys;
+		Sorted.Sort();
+		TArray<TSharedPtr<FJsonValue>> Out;
+		Out.Reserve(Sorted.Num());
+		for (const FString& Key : Sorted) Out.Add(MakeShared<FJsonValueString>(Key));
+		return Out;
+	}
+}
+
+TSharedPtr<FJsonValue> FAssetHandlers::ImportStringTableCsv(const TSharedPtr<FJsonObject>& Params)
+{
+	MCP_CHECK_GAME_THREAD();
+
+	FString AssetPath;
+	UStringTable* StringTable = nullptr;
+	if (auto Err = LoadStringTableAsset(Params, AssetPath, StringTable)) return Err;
+
+	if (MCPIsProtectedAssetPath(AssetPath))
+	{
+		return MCPError(FString::Printf(
+			TEXT("'%s' is on a protected mount (/Engine/, /Script/, /Memory/, /Temp/), which the bridge never writes to."),
+			*AssetPath));
+	}
+
+	FString CsvPath;
+	if (auto Err = RequireStringAlt(Params, TEXT("csvPath"), TEXT("filePath"), CsvPath)) return Err;
+	// A relative path is read against the project directory, not the editor's
+	// working directory, which is not something a caller can predict.
+	if (FPaths::IsRelative(CsvPath))
+	{
+		CsvPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), CsvPath);
+	}
+	if (!FPaths::FileExists(CsvPath))
+	{
+		return MCPError(FString::Printf(TEXT("CSV file not found: %s"), *CsvPath));
+	}
+
+	const bool bReplaceExisting = OptionalBool(Params, TEXT("replaceExisting"), false);
+	const bool bRequireExactKeys = OptionalBool(Params, TEXT("requireExactKeys"), false);
+	const bool bSave = OptionalBool(Params, TEXT("save"), true);
+
+	TArray<FString> ExpectedKeys;
+	const TArray<TSharedPtr<FJsonValue>>* ExpectedField = nullptr;
+	if (Params->TryGetArrayField(TEXT("expectedKeys"), ExpectedField) && ExpectedField)
+	{
+		ExpectedKeys = JsonArrayToStringList(ExpectedField);
+	}
+
+	// Parse and validate against a throwaway table first, so a malformed CSV or
+	// a key set that does not match expectations never reaches the asset.
+	UStringTable* Staged = NewObject<UStringTable>(GetTransientPackage(), NAME_None, RF_Transient);
+	if (!Staged)
+	{
+		return MCPError(TEXT("Could not create the staging StringTable used to validate the CSV."));
+	}
+	const FGCRootScope KeepStagedAlive(Staged);
+	if (!MCPImportStringTableCsvFile(Staged, CsvPath))
+	{
+		return MCPError(FString::Printf(
+			TEXT("The engine's String Table importer rejected '%s'. Nothing was changed. ")
+			TEXT("The file must be a CSV whose first column is the entry key; the editor log carries the parse error."),
+			*CsvPath));
+	}
+
+	TMap<FString, FString> Incoming;
+	MCPSnapshotStringTable(Staged, Incoming);
+	if (Incoming.Num() == 0)
+	{
+		return MCPError(FString::Printf(
+			TEXT("'%s' parsed but carried no entries, so nothing was changed."), *CsvPath));
+	}
+
+	if (ExpectedKeys.Num() > 0)
+	{
+		TArray<FString> MissingKeys;
+		for (const FString& Expected : ExpectedKeys)
+		{
+			if (!Incoming.Contains(Expected)) MissingKeys.Add(Expected);
+		}
+		TArray<FString> UnexpectedKeys;
+		if (bRequireExactKeys)
+		{
+			for (const TPair<FString, FString>& Entry : Incoming)
+			{
+				if (!ExpectedKeys.Contains(Entry.Key)) UnexpectedKeys.Add(Entry.Key);
+			}
+		}
+		if (MissingKeys.Num() > 0 || UnexpectedKeys.Num() > 0)
+		{
+			TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+			Obj->SetBoolField(TEXT("success"), false);
+			Obj->SetStringField(TEXT("error"), FString::Printf(
+				TEXT("'%s' does not match the expected key set, so the String Table was not touched: %d expected key(s) missing%s."),
+				*CsvPath, MissingKeys.Num(),
+				bRequireExactKeys
+					? *FString::Printf(TEXT(", %d unexpected"), UnexpectedKeys.Num())
+					: TEXT("")));
+			Obj->SetStringField(TEXT("reason"), TEXT("key_set_mismatch"));
+			Obj->SetStringField(TEXT("assetPath"), AssetPath);
+			Obj->SetStringField(TEXT("csvPath"), CsvPath);
+			Obj->SetNumberField(TEXT("csvKeyCount"), Incoming.Num());
+			Obj->SetArrayField(TEXT("missingKeys"), MCPSortedKeysToJson(MissingKeys));
+			Obj->SetArrayField(TEXT("unexpectedKeys"), MCPSortedKeysToJson(UnexpectedKeys));
+			return MakeShared<FJsonValueObject>(Obj);
+		}
+	}
+
+	TMap<FString, FString> Before;
+	MCPSnapshotStringTable(StringTable, Before);
+
+	// The merge runs first and the pruning second, so a parse that somehow
+	// fails on the second pass cannot leave the table emptied.
+	StringTable->Modify(true);
+	if (!MCPImportStringTableCsvFile(StringTable, CsvPath))
+	{
+		return MCPError(FString::Printf(
+			TEXT("'%s' parsed into the staging table but not into '%s'. The table is unchanged apart from any partial merge the importer applied; re-read it before retrying."),
+			*CsvPath, *AssetPath));
+	}
+
+	TArray<FString> RemovedKeys;
+	if (bReplaceExisting)
+	{
+		for (const TPair<FString, FString>& Entry : Before)
+		{
+			if (!Incoming.Contains(Entry.Key))
+			{
+				StringTable->GetMutableStringTable()->RemoveSourceString(FTextKey(Entry.Key));
+				RemovedKeys.Add(Entry.Key);
+			}
+		}
+	}
+
+	TMap<FString, FString> After;
+	MCPSnapshotStringTable(StringTable, After);
+
+	TArray<FString> AddedKeys;
+	TArray<FString> UpdatedKeys;
+	for (const TPair<FString, FString>& Entry : After)
+	{
+		if (const FString* Previous = Before.Find(Entry.Key))
+		{
+			if (!Previous->Equals(Entry.Value, ESearchCase::CaseSensitive))
+			{
+				UpdatedKeys.Add(Entry.Key);
+			}
+		}
+		else
+		{
+			AddedKeys.Add(Entry.Key);
+		}
+	}
+
+	UPackage* Package = StringTable->GetOutermost();
+	bool bPersisted = false;
+	FString PersistReason;
+	if (bSave)
+	{
+		bPersisted = SaveAssetPackage(StringTable);
+		if (!bPersisted)
+		{
+			PersistReason = FString::Printf(
+				TEXT("The editor refused to write '%s'. The entries are in memory only."),
+				Package ? *Package->GetName() : *AssetPath);
+		}
+	}
+	else
+	{
+		PersistReason = TEXT("save=false was requested, so the imported entries are in memory only until the package is saved.");
+	}
+
+	auto Result = MCPSuccess();
+	MCPSetUpdated(Result);
+	SetStringTableInfoFields(Result, StringTable);
+	Result->SetStringField(TEXT("assetPath"), AssetPath);
+	Result->SetStringField(TEXT("csvPath"), CsvPath);
+	Result->SetBoolField(TEXT("replaceExisting"), bReplaceExisting);
+	Result->SetNumberField(TEXT("csvKeyCount"), Incoming.Num());
+	Result->SetNumberField(TEXT("entryCountBefore"), Before.Num());
+	Result->SetNumberField(TEXT("entryCountAfter"), After.Num());
+	Result->SetArrayField(TEXT("addedKeys"), MCPSortedKeysToJson(AddedKeys));
+	Result->SetArrayField(TEXT("updatedKeys"), MCPSortedKeysToJson(UpdatedKeys));
+	Result->SetArrayField(TEXT("removedKeys"), MCPSortedKeysToJson(RemovedKeys));
+	TArray<FString> AllKeys;
+	After.GetKeys(AllKeys);
+	Result->SetArrayField(TEXT("keys"), MCPSortedKeysToJson(AllKeys));
+	if (ExpectedKeys.Num() > 0)
+	{
+		Result->SetNumberField(TEXT("expectedKeyCount"), ExpectedKeys.Num());
+		Result->SetBoolField(TEXT("expectedKeysPresent"), true);
+	}
+	// The pre-call source string of every key this call overwrote or removed.
+	// Without it, updatedKeys and removedKeys name the damage without carrying
+	// what it would take to repair.
+	TSharedPtr<FJsonObject> PreviousEntries = MakeShared<FJsonObject>();
+	for (const FString& Key : UpdatedKeys)
+	{
+		if (const FString* Previous = Before.Find(Key)) PreviousEntries->SetStringField(Key, *Previous);
+	}
+	for (const FString& Key : RemovedKeys)
+	{
+		if (const FString* Previous = Before.Find(Key)) PreviousEntries->SetStringField(Key, *Previous);
+	}
+	Result->SetObjectField(TEXT("previousEntries"), PreviousEntries);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The bridge writes String Table entries one key at a time (set_stringtable_entry, remove_stringtable_entry), ")
+		TEXT("so restoring the entries in updatedKeys and removedKeys and dropping the ones in addedKeys takes one call each, ")
+		TEXT("and a rollback record is a single call. previousEntries carries the pre-call sourceString for every key in ")
+		TEXT("updatedKeys and removedKeys, which is what a caller replays by hand."));
+	Result->SetBoolField(TEXT("persisted"), bPersisted);
+	Result->SetBoolField(TEXT("saved"), bPersisted);
+	if (Package)
+	{
+		Result->SetStringField(TEXT("packageName"), Package->GetName());
+		Result->SetBoolField(TEXT("packageDirty"), Package->IsDirty());
+	}
+	if (!bPersisted)
+	{
+		Result->SetStringField(TEXT("persistError"), PersistReason);
+		if (bSave)
+		{
+			Result->SetBoolField(TEXT("success"), false);
+			Result->SetStringField(TEXT("error"), PersistReason);
+		}
+	}
 	return MCPResult(Result);
 }
 
@@ -2491,11 +3238,9 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportAsset(const TSharedPtr<FJsonObjec
 	FString AssetPath;
 	if (auto Err = RequireStringAlt(Params, TEXT("assetPath"), TEXT("path"), AssetPath)) return Err;
 
-	UObject* Asset = LoadObject<UObject>(nullptr, *AssetPath);
-	if (!Asset)
-	{
-		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
-	}
+	TSharedPtr<FJsonValue> LoadError;
+	UObject* Asset = MCPRequireAssetObject(AssetPath, LoadError);
+	if (!Asset) return LoadError;
 
 	// Optionally override the source file path
 	FString NewSourcePath;
@@ -2544,7 +3289,11 @@ TSharedPtr<FJsonValue> FAssetHandlers::ReimportAsset(const TSharedPtr<FJsonObjec
 	{
 		Result->SetStringField(TEXT("error"), TEXT("Reimport failed -- check that the asset has a valid source file"));
 	}
-	// No rollback: destructive/external - reimport pulls fresh from source file.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("A reimport rebuilds the asset from its source file in place, so the content it replaced is gone and the new ")
+		TEXT("content does not carry it. Reimporting again re-reads the same file rather than restoring the previous build, ")
+		TEXT("and deleting the asset would destroy it rather than undo the call. There is no inverse action."));
 
 	return MCPResult(Result);
 }
@@ -2563,14 +3312,32 @@ TSharedPtr<FJsonValue> FAssetHandlers::ExportAsset(const TSharedPtr<FJsonObject>
 	FString OutputPath;
 	if (auto Err = RequireString(Params, TEXT("outputPath"), OutputPath)) return Err;
 
-	UObject* Asset = UEditorAssetLibrary::LoadAsset(AssetPath);
+	// #930: same resolution as asset(read), which opened assets this action
+	// reported as missing.
+	UObject* Asset = MCPLoadAssetObject(AssetPath);
 	if (!Asset)
 	{
 		return MCPError(FString::Printf(TEXT("Asset not found: %s"), *AssetPath));
 	}
 
+	// Resolve a relative outputPath against the project directory, the way
+	// export_texture already does. Left raw it resolves against the process
+	// working directory, which is the engine's binaries folder: not somewhere a
+	// caller can predict, and it would put the existence probe below and the
+	// file the exporter actually writes in two different places.
+	FString AbsOutputPath = OutputPath;
+	if (FPaths::IsRelative(AbsOutputPath))
+	{
+		AbsOutputPath = FPaths::Combine(FPaths::ProjectDir(), AbsOutputPath);
+	}
+
+	// Whether the output file was already there decides whether this call
+	// created one or overwrote one. bReplaceIdentical below is true, so
+	// reporting "created" unconditionally would call every overwrite a create.
+	const bool bOutputExisted = IFileManager::Get().FileExists(*AbsOutputPath);
+
 	// Create parent directory if needed
-	FString OutputDir = FPaths::GetPath(OutputPath);
+	FString OutputDir = FPaths::GetPath(AbsOutputPath);
 	if (!OutputDir.IsEmpty())
 	{
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
@@ -2580,7 +3347,7 @@ TSharedPtr<FJsonValue> FAssetHandlers::ExportAsset(const TSharedPtr<FJsonObject>
 	// Use UE's AssetExportTask - same as unreal.AssetExportTask in Python
 	UAssetExportTask* ExportTask = NewObject<UAssetExportTask>();
 	ExportTask->Object = Asset;
-	ExportTask->Filename = OutputPath;
+	ExportTask->Filename = AbsOutputPath;
 	ExportTask->bAutomated = true;
 	ExportTask->bPrompt = false;
 	ExportTask->bReplaceIdentical = true;
@@ -2589,13 +3356,19 @@ TSharedPtr<FJsonValue> FAssetHandlers::ExportAsset(const TSharedPtr<FJsonObject>
 
 	if (!bSuccess)
 	{
-		return MCPError(FString::Printf(TEXT("Export failed for '%s' to '%s'. The asset type may not have a registered exporter."), *AssetPath, *OutputPath));
+		return MCPError(FString::Printf(TEXT("Export failed for '%s' to '%s'. The asset type may not have a registered exporter."), *AssetPath, *AbsOutputPath));
 	}
 
 	auto Result = MCPSuccess();
+	if (bOutputExisted) MCPSetUpdated(Result); else MCPSetCreated(Result);
+	Result->SetBoolField(TEXT("overwroteExistingFile"), bOutputExisted);
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
-	Result->SetStringField(TEXT("outputPath"), OutputPath);
+	Result->SetStringField(TEXT("outputPath"), AbsOutputPath);
 	Result->SetStringField(TEXT("assetClass"), Asset->GetClass()->GetName());
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("An export writes an output artifact rather than changing project state. Nothing in the project moved, and ")
+		TEXT("deleting a file that regenerates on demand is not an undo. There is no inverse action."));
 	return MCPResult(Result);
 }
 
@@ -2613,12 +3386,15 @@ TSharedPtr<FJsonValue> FAssetHandlers::ExportTexture(const TSharedPtr<FJsonObjec
 	FString OutputPath;
 	if (auto Err = RequireStringAlt(Params, TEXT("outputPath"), TEXT("filePath"), OutputPath)) return Err;
 
-	UTexture2D* Texture = Cast<UTexture2D>(UEditorAssetLibrary::LoadAsset(AssetPath));
-	if (!Texture) return MCPError(FString::Printf(TEXT("Texture2D not found: %s"), *AssetPath));
+	UTexture2D* Texture = LoadAssetByPath<UTexture2D>(AssetPath);
+	if (!Texture) return MCPAssetLoadError(AssetPath, TEXT("Texture2D"));
 
 	FString AbsPath = OutputPath;
 	if (FPaths::IsRelative(AbsPath)) AbsPath = FPaths::Combine(FPaths::ProjectDir(), AbsPath);
 	if (!AbsPath.EndsWith(TEXT(".png"))) AbsPath += TEXT(".png");
+	// Same reason as export_asset: bReplaceIdentical is true below, so this
+	// distinguishes writing a new PNG from overwriting one that was there.
+	const bool bOutputExisted = IFileManager::Get().FileExists(*AbsPath);
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(AbsPath), /*Tree*/ true);
 
 	UAssetExportTask* Task = NewObject<UAssetExportTask>();
@@ -2633,12 +3409,17 @@ TSharedPtr<FJsonValue> FAssetHandlers::ExportTexture(const TSharedPtr<FJsonObjec
 	if (!bOk || Size < 0) return MCPError(FString::Printf(TEXT("Texture export failed for %s"), *AssetPath));
 
 	auto Result = MCPSuccess();
-	MCPSetCreated(Result);
+	if (bOutputExisted) MCPSetUpdated(Result); else MCPSetCreated(Result);
+	Result->SetBoolField(TEXT("overwroteExistingFile"), bOutputExisted);
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("path"), AbsPath);
 	Result->SetNumberField(TEXT("width"), Texture->GetSizeX());
 	Result->SetNumberField(TEXT("height"), Texture->GetSizeY());
 	Result->SetNumberField(TEXT("sizeBytes"), (double)Size);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("An export writes an output artifact rather than changing project state. The texture is untouched, and ")
+		TEXT("deleting a PNG that regenerates on demand is not an undo. There is no inverse action."));
 	return MCPResult(Result);
 }
 
@@ -2651,10 +3432,10 @@ TSharedPtr<FJsonValue> FAssetHandlers::CompareTextures(const TSharedPtr<FJsonObj
 	if (auto Err = RequireStringAlt(Params, TEXT("assetPathA"), TEXT("a"), PathA)) return Err;
 	if (auto Err = RequireStringAlt(Params, TEXT("assetPathB"), TEXT("b"), PathB)) return Err;
 
-	UTexture2D* A = Cast<UTexture2D>(UEditorAssetLibrary::LoadAsset(PathA));
-	UTexture2D* B = Cast<UTexture2D>(UEditorAssetLibrary::LoadAsset(PathB));
-	if (!A) return MCPError(FString::Printf(TEXT("Texture2D not found: %s"), *PathA));
-	if (!B) return MCPError(FString::Printf(TEXT("Texture2D not found: %s"), *PathB));
+	UTexture2D* A = LoadAssetByPath<UTexture2D>(PathA);
+	UTexture2D* B = LoadAssetByPath<UTexture2D>(PathB);
+	if (!A) return MCPAssetLoadError(PathA, TEXT("Texture2D"));
+	if (!B) return MCPAssetLoadError(PathB, TEXT("Texture2D"));
 
 	const bool bSameDims = A->GetSizeX() == B->GetSizeX() && A->GetSizeY() == B->GetSizeY();
 	const bool bSameFormat = A->GetPixelFormat() == B->GetPixelFormat();

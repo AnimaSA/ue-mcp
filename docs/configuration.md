@@ -125,13 +125,28 @@ To turn it off entirely, set `nativeTools.enabled: false` (the `epic` gateway st
 
 The feedback approval mode (`interactive` / `auto-approve` / `defer`) is intentionally **not** in `ue-mcp.yml` - it varies per developer and per machine, so it lives in `~/.ue-mcp/state.json` and is managed with `npx ue-mcp feedback mode ...` or the `UE_MCP_FEEDBACK_MODE` env var. See [Feedback → modes](feedback.md#feedback-modes).
 
+### Dialog handling mode
+
+How a modal dialog blocking the Unreal Editor is handled is the same shape and lives in the same place, for the same reason: whether somebody is at the keyboard to answer a modal is a property of your machine and your session, not project policy a collaborator should inherit.
+
+| Mode | What happens to a blocking dialog |
+|------|-----------------------------------|
+| `interactive` | The dialog is put to you in an MCP elicitation form carrying its exact title, its complete message and its real buttons as the choices, plus an option to leave it open. Only the button you pick is pressed. |
+| `auto` | The call returns the dialog whole, every button paired with the exact `editor(action='respond_to_dialog')` call that presses it, and the agent chooses and answers. The server presses nothing on its own. |
+| `defer` | Nothing is pressed and nothing is elicited. The dialog is reported for recognition rather than actuation (exact title, complete message, every button label in order, and no call that presses one) and you answer it in the Unreal Editor window yourself. |
+
+Read in this order (highest wins): the `UE_MCP_DIALOG_MODE` env var, `dialog.mode` for this project in `~/.ue-mcp/state.json`, `dialog.mode` for this user in the same file, then the default. **The default is `interactive` when your MCP client advertises the elicitation capability and `defer` when it does not. It never resolves to `auto`**: with no channel to a person, the fallback is the mode that suspends, not the one that lets the agent decide. `auto` applies only when you name it.
+
+Set it with `npx ue-mcp dialog mode <interactive|auto|defer>` (add `--editor <name>` to scope it to one project, `default` to clear it). An env value that names no mode is ignored, and the result says so.
+
+
 ### User-machine state (`~/.ue-mcp/`)
 
 Machine-specific state that ue-mcp commands write but you wouldn't hand-edit lives under `~/.ue-mcp/`:
 
 | Path | What |
 |------|------|
-| `~/.ue-mcp/state.json` | Two things: (a) per-project `installedHooks` - absolute paths of every Claude Code `settings.json` where ue-mcp installed the feedback PostToolUse hook, keyed by absolute project root; (b) `preferences.feedback.mode` - your personal default for the feedback approval mode (`interactive` / `auto-approve` / `defer`). Maintained by `npx ue-mcp init`, `npx ue-mcp uninstall-hooks`, and `npx ue-mcp feedback mode`. |
+| `~/.ue-mcp/state.json` | Three things: (a) per-project `installedHooks` - absolute paths of every Claude Code `settings.json` where ue-mcp installed the feedback PostToolUse hook, keyed by absolute project root; (b) `preferences.feedback.mode` - your personal default for the feedback approval mode (`interactive` / `auto-approve` / `defer`). (c) `preferences.dialog.mode` and per-project `dialog.mode` - the dialog handling mode (`interactive` / `auto` / `defer`). Maintained by `npx ue-mcp init`, `npx ue-mcp uninstall-hooks`, `npx ue-mcp feedback mode` and `npx ue-mcp dialog mode`. Written by those commands, not by hand. |
 | `~/.ue-mcp/auth.json` | Cached GitHub OAuth token for `feedback(submit)` author=user mode. Mode 600. Written by `npx ue-mcp auth`. |
 | `~/.ue-mcp/pending-feedback/<id>.json` | Submissions captured while `feedback mode` is `defer`. Acted on with `npx ue-mcp feedback list/approve/discard`. |
 
@@ -171,8 +186,8 @@ Everything the server injects at session start - the `initialize` instructions p
 
 | Strategy | Seed (test project) | What's advertised | Cost to use |
 |----------|--------------------|-------------------|-------------|
-| **`full`** (default) | ~45k tokens | all 22 category tools, every action + parameter inline | zero discovery calls |
-| **`lean`** | ~23k tokens | the same 22 tools with their validated `action` enums, but descriptions collapsed to a summary; a `catalog` tool (`search` / `describe` / `list_categories`) and a per-category `describe` action serve the details on demand | ~1 round-trip to learn a category |
+| **`full`** (default) | ~45k tokens | all <!-- count:tools -->24<!-- /count --> category tools, every action + parameter inline | zero discovery calls |
+| **`lean`** | ~23k tokens | the same <!-- count:tools -->24<!-- /count --> tools with their validated `action` enums, but descriptions collapsed to a summary; a `catalog` tool (`search` / `describe` / `list_categories`) and a per-category `describe` action serve the details on demand | ~1 round-trip to learn a category |
 | **`micro`** | ~1k tokens | a single `tools` gateway - `list_categories`, `describe`, and `call` - fronting every category; nothing else | discovery for everything |
 
 - **full** is best when the agent should see the entire surface up front and you are not token-constrained.
@@ -308,6 +323,7 @@ The C++ bridge plugin enables these UE plugins (adding them to `.uproject` if mi
 | `npx ue-mcp build` | Build the project C++ code using Unreal Build Tool. Stop the editor first. |
 | `npx ue-mcp auth` | Run the GitHub device flow standalone so `feedback(submit)` can author issues as your real GitHub user. Same step that lives inside `init`; use this if you skipped it at init time. |
 | `npx ue-mcp uninstall-hooks` | Remove the feedback PostToolUse hook from every Claude Code settings file recorded for this project in `~/.ue-mcp/state.json`. |
+| `npx ue-mcp dialog mode [<mode>]` | Read or set how a modal dialog blocking the editor is handled (`interactive`, `auto`, or `defer`). `--editor <name>` scopes it to one project; `default` clears it. Stored in `~/.ue-mcp/state.json`. See [Dialog handling mode](#dialog-handling-mode). |
 | `npx ue-mcp feedback mode [<mode>]` | Read or set your personal feedback approval mode (`interactive`, `auto-approve`, or `defer`). Stored in `~/.ue-mcp/state.json`. See [Feedback → modes](feedback.md#feedback-modes). |
 | `npx ue-mcp feedback list \| show \| approve \| discard \| review` | Manage submissions queued while feedback mode is `defer`. `review` (experimental) walks the queue interactively (approve/discard/skip per item). See [Feedback → Reviewing deferred submissions](feedback.md#reviewing-deferred-submissions). |
 | `npx ue-mcp resolve <issue>` | Fetch a feedback issue, branch, hand it to Claude Code to implement, open a PR. See [Feedback](feedback.md#resolving-feedback-issues). |
@@ -328,3 +344,40 @@ The server can manage the editor process:
 | `editor(action="stop_editor")` | Gracefully stop the editor |
 | `editor(action="restart_editor")` | Stop and relaunch |
 | `editor(action="build_project")` | Build the project C++ code via UBT |
+| `project(action="build")` | The same build, with `configuration`, `platform` and `clean` parameters |
+
+Both builds run UnrealBuildTool as a separate process, so they work with the
+editor stopped. That is the case that matters: UnrealBuildTool cannot link while
+an editor holds the module DLLs, so a full rebuild has to happen with the editor
+down.
+
+## Which Engine A Project Uses
+
+The engine is resolved once, and the same answer drives the build tool, the
+editor launch, engine plugin discovery and the engine-source readers
+(`project(find_engine_symbol)`, `read_engine_header`, `search_engine_cpp`,
+`list_engine_modules`). Order, most specific first:
+
+1. `UE_MCP_TEST_ENGINE_ROOT` - an engine root pinned for the whole process.
+2. `UE_BUILD_TOOL_PATH` - a `Build.bat` / `Build.sh` pinned for the process.
+3. `editor.buildToolPath` in the project's `ue-mcp.yml` - the per-project form.
+4. `UE_EDITOR_PATH`, then `editor.path` - an editor binary names its own tree.
+5. `EngineAssociation` read as a path, absolute or relative to the project.
+6. An engine tree beside or above the project: the first directory from the
+   project upward that holds `Engine/Build/BatchFiles/`. This is the layout a
+   Perforce stream produces, with `<stream>/Engine` next to
+   `<stream>/MyProject/MyProject.uproject`.
+7. `EngineAssociation` as a registered build (a GUID, looked up in
+   `HKCU\Software\Epic Games\Unreal Engine\Builds`) or a version string such as
+   `5.8`, looked up as a launcher install.
+8. The engine the project's own log says it was last opened with.
+9. The default launcher install locations.
+
+`UE_MCP_PROTECTED_ENGINE_ROOTS` outranks all of it. An engine equal to or nested
+under a protected root is refused, including one that arrives through an
+explicit pin. Entries are separated by the platform path-list delimiter (`;` on
+Windows, `:` on macOS and Linux) and must be absolute.
+
+When nothing resolves, the error lists every path that was probed and where each
+came from, so a missing engine, a wrong root and an unsupported layout do not
+all read the same.

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { categoryTool, type ToolDef, type ActionSpec } from "./types.js";
+import { actionEnum, categoryTool, type ToolDef, type ActionSpec } from "./types.js";
 import { McpError, ErrorCode } from "./errors.js";
 import { coerceAssetPathValue } from "./asset-path.js";
 
@@ -321,7 +321,23 @@ export function enrichToolsWithEpicCatalog(
     return created;
   };
 
-  for (const ts of catalog.toolsets) {
+  // #875: injection order decides collision suffixes, so it has to be ours.
+  // When two toolsets in one category ship a tool with the same bare name, the
+  // first one seen keeps the bare action name and the second is qualified with
+  // its toolset. Unreal promises the set of toolsets, not the sequence, and the
+  // sequence has been observed to change between editor sessions, so the pair
+  // could trade names across a restart. That renames an advertised action: a
+  // saved flow naming the bare one would then silently reach the other tool.
+  // Sorting by toolset name makes the resolution reproducible, at the cost of a
+  // one-time swap at the version that lands this. Byte order rather than
+  // localeCompare, so the result does not depend on the machine's locale.
+  const orderedToolsets = [...catalog.toolsets].sort((a, b) => {
+    const an = a?.name ?? "";
+    const bn = b?.name ?? "";
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
+
+  for (const ts of orderedToolsets) {
     if (!ts?.name || !ts.tools?.length) continue;
     const targetCat = routeToolset(ts.name) ?? epicName;
     // Excluded categories are not enriched (tools stay reachable via the epic
@@ -373,7 +389,7 @@ export function enrichToolsWithEpicCatalog(
     const t = byName.get(catName);
     if (!t) continue;
     const actionNames = Object.keys(t.actions) as [string, ...string[]];
-    t.schema.action = z.enum(actionNames).describe("Action to perform");
+    t.schema.action = actionEnum(actionNames);
     if (!t.schema.input) {
       t.schema.input = z.record(z.unknown()).optional()
         .describe("Epic tool arguments as a JSON object (for epic_* actions)");

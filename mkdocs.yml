@@ -59,6 +59,8 @@ nav:
   - Getting Started: getting-started.md
   - Architecture: architecture.md
   - Tool Reference: tool-reference.md
+  - Control Rig Animation: control-rig-animation.md
+  - Spatial Instructions: spatial-instructions.md
   - Native Tools: native-tools.md
   - Handler Conventions: handler-conventions.md
   - Widgets:
@@ -67,7 +69,10 @@ nav:
     - Runtime Inspection: runtime-widget-inspection.md
     - Runtime Interaction: runtime-widget-interaction.md
     - Layout Diagnostics: runtime-widget-layout-diagnostics.md
-  - Flows: flows.md
+  - Flows:
+    - flows.md
+    - Journal: journal.md
+    - Skill Packs: skill-packs.md
   - Plugins:
     - plugins.md
     - Registry (plugins.ue-mcp.com): https://plugins.ue-mcp.com

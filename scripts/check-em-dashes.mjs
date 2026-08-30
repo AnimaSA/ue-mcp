@@ -134,22 +134,20 @@ export function readTextFile(path) {
   return buf.toString("utf8");
 }
 
-/** Scans the given files. Returns `{ file, line, column, text }` findings. */
-/**
- * Resolve a path the caller named. `git ls-files` yields repo-relative paths,
- * but the commit-msg hook is handed COMMIT_EDITMSG and git makes that path
- * ABSOLUTE inside a linked worktree (it lives under .git/worktrees/<name>/).
- * Gluing cwd onto it produced an unreadable path, and the hook then failed
- * every commit made from a worktree.
- */
-function resolveNamed(file, cwd) {
+/** Resolves a caller-supplied path against the repo root, leaving absolute
+ *  paths alone. Git hands the hooks an ABSOLUTE COMMIT_EDITMSG path when the
+ *  commit happens inside a worktree, and gluing the cwd onto the front of it
+ *  produced an unreadable path, so the hook rejected every commit made from a
+ *  worktree. */
+function resolveUnder(cwd, file) {
   return isAbsolute(file) ? file : join(cwd, file);
 }
 
+/** Scans the given files. Returns `{ file, line, column, text }` findings. */
 export function scanFiles(files, cwd = process.cwd()) {
   const findings = [];
   for (const file of files) {
-    const text = readTextFile(resolveNamed(file, cwd));
+    const text = readTextFile(resolveUnder(cwd, file));
     if (text === null) continue;
     for (const f of scanText(text)) findings.push({ file, ...f });
   }
@@ -219,10 +217,10 @@ function main() {
   // something that was never read. The git hooks depend on this distinction,
   // because they pass paths and trust the exit code.
   if (named) {
-    const unreadable = named.filter((f) => readTextFile(resolveNamed(f, process.cwd())) === null);
+    const unreadable = named.filter((f) => readTextFile(resolveUnder(process.cwd(), f)) === null);
     if (unreadable.length > 0) {
       for (const f of unreadable) {
-        console.error(`::error::Could not read '${f}'. Relative paths are resolved against the repository root.`);
+        console.error(`::error::Could not read '${f}'. Paths are resolved relative to the repository root.`);
       }
       process.exit(2);
     }

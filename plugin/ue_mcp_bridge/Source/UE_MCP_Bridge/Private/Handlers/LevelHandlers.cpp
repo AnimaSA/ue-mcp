@@ -1,6 +1,7 @@
 #include "LevelHandlers.h"
 #include "HandlerRegistry.h"
 #include "HandlerUtils.h"
+#include "HandlerPagination.h"
 #include "VolumeHelpers_Internal.h"
 #include "EditorScriptingUtilities/Public/EditorLevelLibrary.h"
 #include "ScopedTransaction.h"
@@ -14,6 +15,9 @@
 #include "Components/AudioComponent.h"
 #include "Sound/SoundBase.h"
 #include "Components/InstancedStaticMeshComponent.h"
+// #986: get_component_tree distinguishes HISM from plain ISM, because per
+// instance culling and LOD change what an edit to one costs.
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/SkeletalMeshActor.h"
@@ -23,6 +27,7 @@
 #include "Exporters/FbxExportOption.h"
 #include "AssetExportTask.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonSerializer.h"
 #include "ReferenceSkeleton.h"
@@ -86,6 +91,12 @@
 #include "Engine/SkeletalMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "HandlerJsonProperty.h"
+#include "Engine/Blueprint.h"
+#include "Engine/LevelScriptBlueprint.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphNode.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
 
 void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 {
@@ -98,6 +109,10 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("get_component_tree"), &GetComponentTree);
 	Registry.RegisterHandler(TEXT("get_relative_transform"), &GetRelativeTransform);
 	Registry.RegisterHandler(TEXT("get_current_level"), &GetCurrentLevel);
+	// #964: LevelHandlers_Save.cpp. Saves through the same package path
+	// editor(save_dirty) uses, so the two cannot disagree about one package,
+	// and reports the package, the file and the engine's own reason on failure.
+	Registry.RegisterHandler(TEXT("save_level"), &SaveLevel);
 	Registry.RegisterHandler(TEXT("list_levels"), &ListLevels);
 	Registry.RegisterHandler(TEXT("get_selected_actors"), &GetSelectedActors);
 	Registry.RegisterHandler(TEXT("list_volumes"), &ListVolumes);
@@ -111,7 +126,9 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("add_component_to_actor"), &AddComponentToActor);
 	Registry.RegisterHandler(TEXT("remove_component_from_actor"), &RemoveComponentFromActor);
 	Registry.RegisterHandler(TEXT("load_level"), &LoadLevel);
+	Registry.RegisterHandler(TEXT("clear_level_script"), &ClearLevelScript);
 	Registry.RegisterHandler(TEXT("set_component_property"), &SetComponentProperty);
+	Registry.RegisterHandler(TEXT("nudge_component"), &NudgeComponent);
 	Registry.RegisterHandler(TEXT("get_component_details"), &GetComponentDetails);
 	Registry.RegisterHandler(TEXT("set_actor_material"), &SetActorMaterial);
 	Registry.RegisterHandler(TEXT("set_volume_properties"), &SetVolumeProperties);
@@ -120,6 +137,12 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("set_fog_properties"), &SetFogProperties);
 	Registry.RegisterHandler(TEXT("get_actors_by_class"), &GetActorsByClass);
 	Registry.RegisterHandler(TEXT("get_actors_by_component_class"), &GetActorsByComponentClass);
+	// Same budget as query_components, and for the same reason: this is a full
+	// TActorIterator pass on the game thread. It additionally sorts every actor
+	// by path name and sorts each actor's components, so it is the heavier of
+	// the two whole-map scans and had no business inheriting the 30 second
+	// default. Mirrored in src/bridge-timeouts.ts, which a parity test checks.
+	Registry.RegisterHandlerWithTimeout(TEXT("summarize_static_mesh_usage"), &SummarizeStaticMeshUsage, 300.0f);
 	Registry.RegisterHandler(TEXT("count_actors_by_class"), &CountActorsByClass);
 	Registry.RegisterHandler(TEXT("get_runtime_virtual_texture_summary"), &GetRVTSummary);
 	Registry.RegisterHandler(TEXT("set_water_body_property"), &SetWaterBodyProperty);
@@ -127,6 +150,7 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("resolve_actor"), &ResolveActor);
 	Registry.RegisterHandler(TEXT("set_actor_property"), &SetActorProperty);
 	Registry.RegisterHandler(TEXT("line_trace"), &LineTrace);
+	Registry.RegisterHandler(TEXT("bulk_line_trace"), &BulkLineTrace);
 	// #453: per-actor motion snapshot for telemetry probes. Reads location,
 	// rotation, velocity, angular velocity, scale, and ground state in one
 	// call. Caller is expected to invoke at the desired sample interval.
@@ -139,6 +163,11 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("get_instance_transforms"), &GetInstanceTransforms);
 	Registry.RegisterHandler(TEXT("update_instance_transform"), &UpdateInstanceTransform);
 	Registry.RegisterHandler(TEXT("remove_instance"), &RemoveInstance);
+	// Native bridge method only in this plugin-scoped change. It appears in
+	// get_bridge_capabilities.actions and can be called directly over JSON-RPC
+	// (or a UeMcpTask bridge.call). A first-class category action also requires a
+	// server schema wrapper, which intentionally lives outside this plugin.
+	Registry.RegisterHandlerWithTimeout(TEXT("snap_instances_to_surface"), &SnapInstancesToSurface, 300.0f);
 	// #696: enable + force-build Nanite on a static mesh.
 	Registry.RegisterHandler(TEXT("set_nanite_settings"), &SetNaniteSettings);
 	Registry.RegisterHandler(TEXT("get_nanite_info"), &GetNaniteInfo);
@@ -147,6 +176,11 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("place_skeletal_actor"), &SpawnSkeletalMeshActor);
 	// #666: add a material blendable to a PostProcessVolume.
 	Registry.RegisterHandler(TEXT("add_post_process_blendable"), &AddPostProcessBlendable);
+	// #950: LevelHandlers_PostProcess.cpp. The value half and the bOverride_ half
+	// of FPostProcessSettings, written together.
+	Registry.RegisterHandler(TEXT("set_post_process_settings"), &SetPostProcessSettings);
+	Registry.RegisterHandler(TEXT("get_post_process_settings"), &GetPostProcessSettings);
+	Registry.RegisterHandler(TEXT("set_fixed_exposure"), &SetFixedExposure);
 	// #637: export a selected actor's mesh to FBX + metadata sidecar.
 	Registry.RegisterHandler(TEXT("export_actor_fbx"), &ExportActorFbx);
 	Registry.RegisterHandler(TEXT("snap_actor_to_floor"), &SnapActorToFloor);
@@ -155,6 +189,16 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("set_actor_folder_path"), &SetActorFolderPath);
 	Registry.RegisterHandler(TEXT("list_actor_descs"), &ListActorDescs);
 	Registry.RegisterHandlerWithTimeout(TEXT("load_actor_descs"), &LoadActorDescs, 300.0f);
+	// #985: LevelHandlers_WorldPartitionSettings.cpp. The streaming knobs and
+	// the runtime cell transformer stack live with the other World Partition
+	// actions rather than in a category of their own.
+	Registry.RegisterHandler(TEXT("get_world_partition_settings"), &GetWorldPartitionSettings);
+	Registry.RegisterHandler(TEXT("set_world_partition_settings"), &SetWorldPartitionSettings);
+	Registry.RegisterHandler(TEXT("add_runtime_cell_transformer"), &AddRuntimeCellTransformer);
+	// #985: bulk HLOD layer assignment. A whole-map selector, so it takes the
+	// same 300 second budget as the other batch writes. Mirrored in
+	// src/bridge-timeouts.ts, which a parity test checks.
+	Registry.RegisterHandlerWithTimeout(TEXT("set_actor_hlod_layer"), &SetActorHLODLayer, 300.0f);
 	Registry.RegisterHandler(TEXT("add_actor_tag"), &AddActorTag);
 	Registry.RegisterHandler(TEXT("remove_actor_tag"), &RemoveActorTag);
 	Registry.RegisterHandler(TEXT("set_actor_tags"), &SetActorTags);
@@ -173,6 +217,31 @@ void FLevelHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("spawn_grid"), &SpawnGrid);
 	Registry.RegisterHandler(TEXT("batch_translate"), &BatchTranslate);
 	Registry.RegisterHandler(TEXT("place_actors_batch"), &PlaceActorsBatch);
+	// #910/#943/#912: the general editor-side component query. A whole-map
+	// scan with a projection can take a while on a 4,000 actor level, so it
+	// gets its own timeout rather than the 30 second default.
+	Registry.RegisterHandlerWithTimeout(TEXT("query_components"), &QueryComponents, 300.0f);
+	// #984/#941/#907/#987: level-wide writes driven by an editor-side selector.
+	// Each can touch thousands of actors, so each gets its own timeout.
+	Registry.RegisterHandlerWithTimeout(TEXT("batch_set_actor_properties"), &BatchSetActorProperties, 300.0f);
+	Registry.RegisterHandlerWithTimeout(TEXT("bulk_set_component_property"), &BulkSetComponentProperty, 300.0f);
+	Registry.RegisterHandlerWithTimeout(TEXT("remove_components_by_class"), &RemoveComponentsByClass, 300.0f);
+	Registry.RegisterHandlerWithTimeout(TEXT("spawn_actors_batch"), &SpawnActorsBatch, 300.0f);
+	// #944/#915/#914: refresh state the editor is caching, and read the bounds
+	// a caller needs to check the result.
+	Registry.RegisterHandlerWithTimeout(TEXT("rerun_construction_scripts"), &RerunConstruction, 300.0f);
+	Registry.RegisterHandlerWithTimeout(TEXT("recreate_physics_state"), &RecreatePhysicsState, 300.0f);
+	Registry.RegisterHandler(TEXT("test_component_overlap"), &TestComponentOverlap);
+	// #911: BSP to StaticMesh. Generating meshes for hundreds of brushes takes
+	// far longer than the default handler timeout.
+	Registry.RegisterHandlerWithTimeout(TEXT("convert_brushes_to_static_mesh"), &ConvertBrushesToStaticMesh, 600.0f);
+	// #946: component-level material overrides on placed actors.
+	Registry.RegisterHandlerWithTimeout(TEXT("set_component_materials"), &SetComponentMaterials, 300.0f);
+	// #956: a transient verification subject, and the two actions that keep it
+	// from being left behind.
+	Registry.RegisterHandler(TEXT("spawn_transient_actor"), &SpawnTransientActor);
+	Registry.RegisterHandler(TEXT("destroy_transient_actor"), &DestroyTransientActor);
+	Registry.RegisterHandler(TEXT("list_transient_actors"), &ListTransientActors);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>& Params)
@@ -183,10 +252,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>
 
 	FString ClassFilter = OptionalString(Params, TEXT("classFilter"));
 	FString NameFilter = OptionalString(Params, TEXT("nameFilter"));
-	// Default 50 keeps us snappy on World Partition projects whose levels
-	// contain hundreds of streaming-proxy / HLOD actors. Callers who need the
-	// full list can pass a larger limit explicitly.
-	int32 Limit = OptionalInt(Params, TEXT("limit"), 50);
+	// #911: classFilter has always been a case-sensitive substring on the class
+	// name, which cannot express "only this exact class". Combined with the
+	// folder filters below, that is what forced a get_actor_details round trip
+	// per entry to narrow a folder to one class.
+	const bool bExactClass = OptionalBool(Params, TEXT("exactClass"), false);
+	const FString FolderPathFilter = OptionalString(Params, TEXT("folderPath"));
+	const FString FolderPathPrefixFilter = OptionalString(Params, TEXT("folderPathPrefix"));
 	bool bIncludeStreaming = OptionalBool(Params, TEXT("includeStreaming"), false);
 
 	// #717: optional tri-state filter on editor-only visibility. When present,
@@ -196,7 +268,26 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>
 	bool bEditorHiddenFilterValue = false;
 	const bool bHasEditorHiddenFilter = Params->TryGetBoolField(TEXT("editorHidden"), bEditorHiddenFilterValue);
 
-	TArray<TSharedPtr<FJsonValue>> ActorsArray;
+	// T3: paged. The default of 50 kept this snappy on World Partition levels
+	// and told nobody it had cut anything, so an agent reading a 900-actor map
+	// acted on the first 50 as if they were the level. The default stays 50;
+	// what changes is that the rest is now reachable and the response says it
+	// is there.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params,
+			FString::Printf(
+				TEXT("get_world_outliner|world=%s|classFilter=%s|exactClass=%d|nameFilter=%s|folderPath=%s|folderPathPrefix=%s|editorHidden=%d|includeStreaming=%d"),
+				*WorldScope, *ClassFilter, bExactClass ? 1 : 0, *NameFilter,
+				*FolderPathFilter, *FolderPathPrefixFilter,
+				bHasEditorHiddenFilter ? (bEditorHiddenFilterValue ? 1 : 0) : -1,
+				bIncludeStreaming ? 1 : 0),
+			/*DefaultLimit*/ 50, /*MaxLimit*/ 5000, Page))
+	{
+		return Err;
+	}
+
+	TArray<MCPPagination::FPageRow> Rows;
 	int32 TotalCount = 0;
 	int32 StreamingSkipped = 0;
 	for (TActorIterator<AActor> ActorIt(World); ActorIt; ++ActorIt)
@@ -221,13 +312,35 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>
 
 		FString ActorLabel = Actor->GetActorLabel();
 
-		if (!ClassFilter.IsEmpty() && !ActorClass.Contains(ClassFilter))
+		if (!ClassFilter.IsEmpty())
 		{
-			continue;
+			const bool bClassMatches = bExactClass
+				? ActorClass.Equals(ClassFilter, ESearchCase::IgnoreCase)
+				: ActorClass.Contains(ClassFilter);
+			if (!bClassMatches)
+			{
+				continue;
+			}
 		}
 		if (!NameFilter.IsEmpty() && !ActorName.Contains(NameFilter) && !ActorLabel.Contains(NameFilter))
 		{
 			continue;
+		}
+		if (!FolderPathFilter.IsEmpty() || !FolderPathPrefixFilter.IsEmpty())
+		{
+			const FString Folder = Actor->GetFolderPath().ToString();
+			if (!FolderPathFilter.IsEmpty() && !Folder.Equals(FolderPathFilter, ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
+			// A folder prefix matches the folder itself and everything nested
+			// under it, so "Gameplay" does not also match "GameplayOld".
+			if (!FolderPathPrefixFilter.IsEmpty() &&
+				!Folder.Equals(FolderPathPrefixFilter, ESearchCase::IgnoreCase) &&
+				!Folder.StartsWith(FolderPathPrefixFilter + TEXT("/"), ESearchCase::IgnoreCase))
+			{
+				continue;
+			}
 		}
 
 #if WITH_EDITOR
@@ -239,7 +352,6 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>
 		{
 			continue;
 		}
-		if (ActorsArray.Num() >= Limit) break;
 
 		TSharedPtr<FJsonObject> ActorObj = MakeShared<FJsonObject>();
 		ActorObj->SetStringField(TEXT("name"), ActorName);
@@ -279,15 +391,26 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetOutliner(const TSharedPtr<FJsonObject>
 		}
 		ActorObj->SetArrayField(TEXT("components"), ComponentsArray);
 
-		ActorsArray.Add(MakeShared<FJsonValueObject>(ActorObj));
+		// The actor PATH is the anchor, not the label or the internal name: two
+		// actors in a level can carry the same label, and a page boundary has to
+		// name exactly one of them.
+		Rows.Add({ Actor->GetPathName(), MakeShared<FJsonValueObject>(ActorObj) });
 	}
+
+	// TActorIterator walks the level's actor arrays, whose order is not a
+	// contract and which a spawn or a delete reshuffles, so the rows are sorted
+	// before paging. Without it the same page can come back in a different
+	// order between two calls and the anchor would report a change that is only
+	// the iteration reshuffling.
+	Rows.Sort([](const MCPPagination::FPageRow& A, const MCPPagination::FPageRow& B)
+		{ return A.Id < B.Id; });
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("worldName"), World->GetName());
 	Result->SetNumberField(TEXT("totalActors"), TotalCount);
-	Result->SetNumberField(TEXT("returnedActors"), ActorsArray.Num());
 	Result->SetNumberField(TEXT("streamingSkipped"), StreamingSkipped);
-	Result->SetArrayField(TEXT("actors"), ActorsArray);
+	MCPPagination::EmitPage(Page, Rows, TEXT("actors"), Result);
+	Result->SetNumberField(TEXT("returnedActors"), Result->GetIntegerField(TEXT("count")));
 
 	return MCPResult(Result);
 }
@@ -347,7 +470,21 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetEditorVisibility(const TSharedPtr<FJso
 	Result->SetBoolField(TEXT("hidden"), bHidden);
 	Result->SetNumberField(TEXT("matched"), Matched);
 	Result->SetNumberField(TEXT("changed"), Changed);
+	Result->SetBoolField(TEXT("unchanged"), Changed == 0);
 	Result->SetArrayField(TEXT("affected"), Affected);
+
+	// The inverse flips back only the actors whose flag this call actually
+	// moved, which is what `affected` holds.
+	if (Changed > 0)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetArrayField(TEXT("actorLabels"), Affected);
+		Payload->SetBoolField(TEXT("hidden"), !bHidden);
+		MCPSetRollback(Result, TEXT("set_editor_visibility"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The editor label is the only selector this action takes, and labels are not unique. Where several actors share a label, the inverse also flips the ones this call found already in the requested state."));
+	}
 	return MCPResult(Result);
 }
 
@@ -446,42 +583,91 @@ TSharedPtr<FJsonValue> FLevelHandlers::PlaceActor(const TSharedPtr<FJsonObject>&
 
 TSharedPtr<FJsonValue> FLevelHandlers::DeleteActor(const TSharedPtr<FJsonObject>& Params)
 {
-	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	FString Selector;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), Selector)) return Err;
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* ActorToDelete = FindActorByLabel(World, ActorLabel);
+	// #983: a duplicate label is refused rather than deleted at random. The
+	// miss stays idempotent, but "already deleted" would be a lie when three
+	// actors carry the label and all three are still there.
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* ActorToDelete = MCPResolveActor(World, Params, ActorErr);
+	if (!ActorToDelete && MCPIsAmbiguousActorError(ActorErr)) return ActorErr;
 
 	// Idempotent: deleting a non-existent actor is a no-op, not an error.
 	if (!ActorToDelete)
 	{
 		auto Result = MCPSuccess();
-		Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Result->SetStringField(TEXT("actorLabel"), Selector);
 		Result->SetBoolField(TEXT("alreadyDeleted"), true);
 		return MCPResult(Result);
 	}
+
+	const FString ActorLabel = ActorToDelete->GetActorLabel();
+
+	// Snapshot before the actor goes away. A delete inverts to a spawn only as
+	// far as what was captured first, so capture the three things place_actor
+	// can put back and say plainly that the rest is gone.
+	const FString DeletedClassPath = ActorToDelete->GetClass()->GetPathName();
+	const FTransform DeletedTransform = ActorToDelete->GetActorTransform();
+
+	// place_actor checks the LABEL before it spawns and skips on a hit, so a
+	// respawn that names a label some other actor still carries would return
+	// existed:true and create nothing while reporting success. That is exactly
+	// the case a path-addressed delete produces: this handler refuses an
+	// ambiguous label, so reaching a namesake at all means the caller passed
+	// actorPath. Count the namesakes that will remain after the destroy.
+	TArray<AActor*> LabelMatches;
+	MCPCollectActorsByToken(World, ActorLabel, EMCPActorMatch::Label, LabelMatches);
+	const bool bLabelSurvivesElsewhere = LabelMatches.Num() > 1;
 
 	World->DestroyActor(ActorToDelete);
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
 	Result->SetBoolField(TEXT("deleted"), true);
-	// Delete is not reversible by default (would need snapshot-before-delete).
+
+	Result->SetBoolField(TEXT("labelSurvivesElsewhere"), bLabelSurvivesElsewhere);
+
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorClass"), DeletedClassPath);
+	Payload->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(DeletedTransform.GetLocation()));
+	Payload->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(DeletedTransform.Rotator()));
+	Payload->SetObjectField(TEXT("scale"), MCPVec3ToJsonObject(DeletedTransform.GetScale3D()));
+
+	FString LossNote =
+		TEXT("place_actor respawns the same class at the same transform. It does not restore the actor's property overrides, its instance components, its tags, its folder path, its attachments or its streaming state, and the respawned actor is a new object with a new path, so anything that referenced the old one by path stays broken.");
+	if (bLabelSurvivesElsewhere)
+	{
+		// Naming the label here would make place_actor find the surviving
+		// namesake, answer existed:true and spawn NOTHING while reporting
+		// success. Spawning under an engine-assigned label is a visible,
+		// truthful outcome; a silent no-op is not.
+		LossNote += TEXT(" The label is deliberately NOT restored: another actor already carries it, and place_actor skips when a label is taken, so passing it would spawn nothing and still report success. The respawned actor gets an engine-assigned label and has to be renamed by hand.");
+	}
+	else
+	{
+		// Unique at delete time. onConflict=error so that if something claims
+		// the label before the replay, the rollback FAILS visibly instead of
+		// returning existed:true and creating nothing.
+		Payload->SetStringField(TEXT("label"), ActorLabel);
+		Payload->SetStringField(TEXT("onConflict"), TEXT("error"));
+		LossNote += TEXT(" The label was unique when this ran, so the inverse restores it and passes onConflict=error: if another actor has taken the label by the time the inverse runs, it fails loudly rather than skipping the spawn and reporting success.");
+	}
+	LossNote += TEXT(" On a World Partition map the respawn also lands in whichever cell the transform falls in, which need not be the package the original lived in.");
+
+	MCPSetRollback(Result, TEXT("place_actor"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), true);
+	Result->SetStringField(TEXT("rollbackNote"), LossNote);
 
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::GetActorDetails(const TSharedPtr<FJsonObject>& Params)
 {
-	FString ActorLabel;
-	FString ActorPath;
-	bool bHasLabel = Params->TryGetStringField(TEXT("actorLabel"), ActorLabel);
-	bool bHasPath = Params->TryGetStringField(TEXT("actorPath"), ActorPath);
-	if (!bHasLabel && !bHasPath)
-	{
-		return MCPError(TEXT("Missing 'actorLabel' or 'actorPath' parameter"));
-	}
+	FString Selector;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), Selector)) return Err;
 
 	// World selection: "editor" (default) or "pie" (#111)
 	// #778: this hand-rolled loop took the FIRST PIE context, i.e. the server,
@@ -499,17 +685,26 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetActorDetails(const TSharedPtr<FJsonObj
 		if (!World) return MCPError(TEXT("No editor world available"));
 	}
 
-	AActor* Actor = FindActorByLabelOrPath(World, bHasLabel ? ActorLabel : FString(), bHasPath ? ActorPath : FString());
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), bHasPath ? *ActorPath : *ActorLabel));
-	}
+	// LabelOrName, not label alone: a caller often has an internal name rather
+	// than a label, because a PIE-spawned actor has no label worth guessing.
+	// The label tier is still exhausted first and the name tier refuses on
+	// ambiguity, so accepting the name cannot reintroduce a silent pick (#983).
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelOrName;
+	ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!Actor) return ActorErr;
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("label"), Actor->GetActorLabel());
 	Result->SetStringField(TEXT("name"), Actor->GetName());
 	Result->SetStringField(TEXT("class"), Actor->GetClass()->GetName());
 	Result->SetStringField(TEXT("path"), Actor->GetPathName());
+	// #983: the same value under the name the selector uses, so the round trip
+	// back into any actor-targeting action is a copy of one field.
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+	Result->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
 	Result->SetStringField(TEXT("folderPath"), Actor->GetFolderPath().ToString());
 
 	FVector Location = Actor->GetActorLocation();
@@ -567,10 +762,26 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetActorDetails(const TSharedPtr<FJsonObj
 			P->SetStringField(TEXT("name"), Prop->GetName());
 			P->SetStringField(TEXT("type"), Prop->GetCPPType());
 
-			FString ValueStr;
-			const void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(Actor);
-			Prop->ExportText_Direct(ValueStr, ValuePtr, ValuePtr, Actor, PPF_None);
-			P->SetStringField(TEXT("value"), ValueStr);
+			// #927: a UPROPERTY declared as a C-style fixed array, `int32 Foo[3]`,
+			// is ONE FProperty with ArrayDim == 3, not three properties. Exporting
+			// it without an index writes element 0 and stops, and the value then
+			// reads as an ordinary scalar with the remaining elements invisible.
+			//
+			// This is a general serialization bug, not a navmesh one. It was
+			// noticed on RecastNavMesh's NavMeshResolutionParams, a three-element
+			// fixed array holding the Low, Default and High generation tiers, and
+			// reporting only the Low tier as if it were the whole property sent a
+			// user tuning cell sizes against numbers Recast was not using. Any
+			// fixed array on any class had the same problem.
+			//
+			// MCPExportPropertyValue returns a JSON array of one string per
+			// element when ArrayDim > 1 and a plain string otherwise, so the two
+			// cases stay distinguishable rather than being conflated.
+			P->SetField(TEXT("value"), MCPExportPropertyValue(Prop, Actor));
+			if (MCPPropertyIsFixedArray(Prop))
+			{
+				P->SetNumberField(TEXT("arrayDim"), Prop->ArrayDim);
+			}
 			PropsArr.Add(MakeShared<FJsonValueObject>(P));
 		}
 		Result->SetArrayField(TEXT("properties"), PropsArr);
@@ -596,14 +807,8 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetActorDetails(const TSharedPtr<FJsonObj
 //   - reflected UPROPERTY name/type/value when includeProperties=true
 TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonObject>& Params)
 {
-	FString ActorLabel;
-	FString ActorPath;
-	const bool bHasLabel = Params->TryGetStringField(TEXT("actorLabel"), ActorLabel);
-	const bool bHasPath = Params->TryGetStringField(TEXT("actorPath"), ActorPath);
-	if (!bHasLabel && !bHasPath)
-	{
-		return MCPError(TEXT("Missing 'actorLabel' or 'actorPath' parameter"));
-	}
+	FString Selector;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), Selector)) return Err;
 
 	const FString WorldScope = OptionalString(Params, TEXT("world"), TEXT("editor"));
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
@@ -612,11 +817,16 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonOb
 		return MCPError(FString::Printf(TEXT("World '%s' not available"), *WorldScope));
 	}
 
-	AActor* Actor = FindActorByLabelOrPath(World, bHasLabel ? ActorLabel : FString(), bHasPath ? ActorPath : FString());
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), bHasPath ? *ActorPath : *ActorLabel));
-	}
+	// LabelOrName, not label alone: a caller often has an internal name rather
+	// than a label, because a PIE-spawned actor has no label worth guessing.
+	// The label tier is still exhausted first and the name tier refuses on
+	// ambiguity, so accepting the name cannot reintroduce a silent pick (#983).
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelOrName;
+	ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!Actor) return ActorErr;
 
 	const bool bIncludeProperties = OptionalBool(Params, TEXT("includeProperties"));
 	const FString PropertyFilter = OptionalString(Params, TEXT("componentClass"));
@@ -728,6 +938,24 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonOb
 						Mats.Add(MakeShared<FJsonValueString>(Mat ? Mat->GetPathName() : TEXT("")));
 					}
 					C->SetArrayField(TEXT("materials"), Mats);
+
+					// #986: an ISM/HISM reported its class and its mesh and not
+					// how many instances it holds, which is the one number that
+					// decides whether to touch it at all. A component with three
+					// instances and one with three hundred thousand looked
+					// identical here, so the decision was made blind or cost a
+					// separate get_instance_transforms dump of every transform.
+					if (UInstancedStaticMeshComponent* ISMC = Cast<UInstancedStaticMeshComponent>(SMC))
+					{
+						C->SetNumberField(TEXT("instanceCount"), ISMC->GetInstanceCount());
+						TSharedPtr<FJsonObject> Instanced = MakeShared<FJsonObject>();
+						// HISM culls and LODs per instance and ISM does not, so
+						// the distinction changes what an edit costs.
+						Instanced->SetBoolField(TEXT("hierarchical"),
+							ISMC->IsA<UHierarchicalInstancedStaticMeshComponent>());
+						Instanced->SetNumberField(TEXT("numCustomDataFloats"), ISMC->NumCustomDataFloats);
+						C->SetObjectField(TEXT("instanced"), Instanced);
+					}
 				}
 				else if (USkeletalMeshComponent* SKMC = Cast<USkeletalMeshComponent>(PC))
 				{
@@ -783,10 +1011,15 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonOb
 				TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
 				P->SetStringField(TEXT("name"), Prop->GetName());
 				P->SetStringField(TEXT("type"), Prop->GetCPPType());
-				FString ValueStr;
-				const void* VP = Prop->ContainerPtrToValuePtr<void>(Comp);
-				Prop->ExportText_Direct(ValueStr, VP, VP, Comp, PPF_None);
-				P->SetStringField(TEXT("value"), ValueStr);
+				// #927: a fixed array is one FProperty with ArrayDim > 1, and
+				// exporting it without an index reports element 0 as though it
+				// were the whole value. Same helper as the actor dump, so the
+				// two cannot drift.
+				P->SetField(TEXT("value"), MCPExportPropertyValue(Prop, Comp));
+				if (MCPPropertyIsFixedArray(Prop))
+				{
+					P->SetNumberField(TEXT("arrayDim"), Prop->ArrayDim);
+				}
 				Props.Add(MakeShared<FJsonValueObject>(P));
 			}
 			C->SetArrayField(TEXT("properties"), Props);
@@ -797,6 +1030,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonOb
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("actorClass"), Actor->GetClass()->GetName());
 	Result->SetNumberField(TEXT("componentCount"), CompArr.Num());
 	Result->SetArrayField(TEXT("components"), CompArr);
@@ -809,19 +1043,30 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentTree(const TSharedPtr<FJsonOb
 // required execute_python with MathLibrary.inverse_transform_location.
 TSharedPtr<FJsonValue> FLevelHandlers::GetRelativeTransform(const TSharedPtr<FJsonObject>& Params)
 {
-	FString TargetLabel;
-	if (auto Err = RequireStringAlt(Params, TEXT("targetLabel"), TEXT("target"), TargetLabel)) return Err;
-	FString ReferenceLabel;
-	if (auto Err = RequireStringAlt(Params, TEXT("referenceLabel"), TEXT("reference"), ReferenceLabel)) return Err;
-
 	const FString WorldScope = OptionalString(Params, TEXT("world"), TEXT("editor"));
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(FString::Printf(TEXT("World '%s' not available"), *WorldScope));
 
-	AActor* TargetActor = FindActorByLabel(World, TargetLabel);
-	AActor* ReferenceActor = FindActorByLabel(World, ReferenceLabel);
-	if (!TargetActor) return MCPError(FString::Printf(TEXT("Target actor not found: %s"), *TargetLabel));
-	if (!ReferenceActor) return MCPError(FString::Printf(TEXT("Reference actor not found: %s"), *ReferenceLabel));
+	// #983: both ends take a path. Two duplicated labels would otherwise
+	// produce a relative transform between whichever pair the actor iterator
+	// reached first, which is exactly the number this action exists to trust.
+	FMCPActorSelector TargetSel;
+	TargetSel.LabelKey = TEXT("targetLabel");
+	TargetSel.PathKey = TEXT("targetPath");
+	TargetSel.AltLabelKey = TEXT("target");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* TargetActor = MCPResolveActor(World, Params, ActorErr, TargetSel);
+	if (!TargetActor) return ActorErr;
+
+	FMCPActorSelector ReferenceSel;
+	ReferenceSel.LabelKey = TEXT("referenceLabel");
+	ReferenceSel.PathKey = TEXT("referencePath");
+	ReferenceSel.AltLabelKey = TEXT("reference");
+	AActor* ReferenceActor = MCPResolveActor(World, Params, ActorErr, ReferenceSel);
+	if (!ReferenceActor) return ActorErr;
+
+	const FString TargetLabel = TargetActor->GetActorLabel();
+	const FString ReferenceLabel = ReferenceActor->GetActorLabel();
 
 	const FTransform Target = TargetActor->GetActorTransform();
 	const FTransform Reference = ReferenceActor->GetActorTransform();
@@ -844,7 +1089,9 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetRelativeTransform(const TSharedPtr<FJs
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("targetLabel"), TargetLabel);
+	Result->SetStringField(TEXT("targetPath"), TargetActor->GetPathName());
 	Result->SetStringField(TEXT("referenceLabel"), ReferenceLabel);
+	Result->SetStringField(TEXT("referencePath"), ReferenceActor->GetPathName());
 	Result->SetObjectField(TEXT("location"), MakeVec(Relative.GetLocation()));
 	Result->SetObjectField(TEXT("rotation"), MakeRot(Relative.GetRotation().Rotator()));
 	Result->SetObjectField(TEXT("scale"), MakeVec(Relative.GetScale3D()));
@@ -879,14 +1126,29 @@ TSharedPtr<FJsonValue> FLevelHandlers::ListLevels(const TSharedPtr<FJsonObject>&
 {
 	REQUIRE_EDITOR_WORLD(World);
 
-	TArray<TSharedPtr<FJsonValue>> LevelsArray;
+	// T3: paged. A streaming-heavy map carries hundreds of sublevels, and this
+	// answered all of them at once.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params, TEXT("list_levels"), /*DefaultLimit*/ 200, /*MaxLimit*/ 5000, Page))
+	{
+		return Err;
+	}
+
+	// Deliberately NOT sorted. The persistent level first and then the world's
+	// own streaming-level array is an authored order that carries meaning, and
+	// it is stable between two calls because it is a stored array rather than a
+	// hash traversal.
+	TArray<MCPPagination::FPageRow> Rows;
 
 	// Add persistent level
 	TSharedPtr<FJsonObject> PersistentObj = MakeShared<FJsonObject>();
 	PersistentObj->SetStringField(TEXT("name"), World->GetName());
 	PersistentObj->SetStringField(TEXT("type"), TEXT("persistent"));
 	PersistentObj->SetBoolField(TEXT("isLoaded"), true);
-	LevelsArray.Add(MakeShared<FJsonValueObject>(PersistentObj));
+	// The anchor is the level's package name, prefixed by its kind so the
+	// persistent level cannot collide with a sublevel of the same name.
+	Rows.Add({ FString::Printf(TEXT("persistent:%s"), *World->GetName()), MakeShared<FJsonValueObject>(PersistentObj) });
 
 	// Add streaming levels
 	const TArray<ULevelStreaming*>& StreamingLevels = World->GetStreamingLevels();
@@ -894,17 +1156,17 @@ TSharedPtr<FJsonValue> FLevelHandlers::ListLevels(const TSharedPtr<FJsonObject>&
 	{
 		if (!StreamingLevel) continue;
 
+		const FString PackageName = StreamingLevel->GetWorldAssetPackageFName().ToString();
 		TSharedPtr<FJsonObject> LevelObj = MakeShared<FJsonObject>();
-		LevelObj->SetStringField(TEXT("name"), StreamingLevel->GetWorldAssetPackageFName().ToString());
+		LevelObj->SetStringField(TEXT("name"), PackageName);
 		LevelObj->SetStringField(TEXT("type"), TEXT("streaming"));
 		LevelObj->SetBoolField(TEXT("isLoaded"), StreamingLevel->IsLevelLoaded());
 		LevelObj->SetBoolField(TEXT("isVisible"), StreamingLevel->IsLevelVisible());
-		LevelsArray.Add(MakeShared<FJsonValueObject>(LevelObj));
+		Rows.Add({ FString::Printf(TEXT("streaming:%s"), *PackageName), MakeShared<FJsonValueObject>(LevelObj) });
 	}
 
 	auto Result = MCPSuccess();
-	Result->SetArrayField(TEXT("levels"), LevelsArray);
-	Result->SetNumberField(TEXT("count"), LevelsArray.Num());
+	MCPPagination::EmitPage(Page, Rows, TEXT("levels"), Result);
 
 	return MCPResult(Result);
 }
@@ -947,21 +1209,27 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetSelectedActors(const TSharedPtr<FJsonO
 }
 TSharedPtr<FJsonValue> FLevelHandlers::MoveActor(const TSharedPtr<FJsonObject>& Params)
 {
-	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	FString Selector;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), Selector)) return Err;
 
 	// #586: support the PIE world so a label from get_outliner {world:pie}
-	// resolves and the live actor moves. FindActorByLabelOrName also matches the
-	// runtime instance name PIE shows.
+	// resolves and the live actor moves. The resolver also matches the runtime
+	// instance name PIE shows.
 	const FString WorldScope = OptionalString(Params, TEXT("world"), TEXT("editor"));
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(TEXT("World not available"));
 
-	AActor* Actor = FindActorByLabelOrName(World, ActorLabel);
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
-	}
+	// LabelOrName, not label alone: a caller often has an internal name rather
+	// than a label, because a PIE-spawned actor has no label worth guessing.
+	// The label tier is still exhausted first and the name tier refuses on
+	// ambiguity, so accepting the name cannot reintroduce a silent pick (#983).
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelOrName;
+	ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!Actor) return ActorErr;
+	const FString ActorLabel = Actor->GetActorLabel();
 
 	// Capture previous transform for rollback.
 	const FVector PreviousLocation = Actor->GetActorLocation();
@@ -987,9 +1255,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::MoveActor(const TSharedPtr<FJsonObject>& 
 	Result->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(Actor->GetActorRotation()));
 	Result->SetObjectField(TEXT("scale"), MCPVec3ToJsonObject(Actor->GetActorScale3D()));
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 
-	// Self-inverse: call move_actor with previous transform.
+	// Self-inverse: call move_actor with previous transform. #983: the undo
+	// travels by path, so replaying it cannot land on a different actor that
+	// happens to share the label.
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 	Payload->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(PreviousLocation));
 	Payload->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(PreviousRotation));
@@ -1004,23 +1276,27 @@ TSharedPtr<FJsonValue> FLevelHandlers::MoveActor(const TSharedPtr<FJsonObject>& 
 // reading two transforms and computing the look-at client-side.
 TSharedPtr<FJsonValue> FLevelHandlers::AimActorAt(const TSharedPtr<FJsonObject>& Params)
 {
-	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	FString Selector;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), Selector)) return Err;
 
 	FString WorldScope = OptionalString(Params, TEXT("world"), TEXT("editor"));
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(TEXT("World not available"));
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	const FString ActorLabel = Actor->GetActorLabel();
 
 	// Resolve the target point: an explicit target Vec3, or another actor's location.
 	FVector TargetLocation;
-	const FString TargetActorLabel = OptionalString(Params, TEXT("targetActor"));
-	if (!TargetActorLabel.IsEmpty())
+	if (Params->HasField(TEXT("targetActor")) || Params->HasField(TEXT("targetActorPath")))
 	{
-		AActor* TargetActor = FindActorByLabel(World, TargetActorLabel);
-		if (!TargetActor) return MCPError(FString::Printf(TEXT("Target actor not found: %s"), *TargetActorLabel));
+		FMCPActorSelector TargetSel;
+		TargetSel.LabelKey = TEXT("targetActor");
+		TargetSel.PathKey = TEXT("targetActorPath");
+		AActor* TargetActor = MCPResolveActor(World, Params, ActorErr, TargetSel);
+		if (!TargetActor) return ActorErr;
 		TargetLocation = TargetActor->GetActorLocation();
 	}
 	else if (Params->HasField(TEXT("target")))
@@ -1029,7 +1305,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::AimActorAt(const TSharedPtr<FJsonObject>&
 	}
 	else
 	{
-		return MCPError(TEXT("Supply 'target' (Vec3) or 'targetActor' (label)"));
+		return MCPError(TEXT("Supply 'target' (Vec3), 'targetActor' (label) or 'targetActorPath' (object path)"));
 	}
 
 	const FVector ActorLocation = Actor->GetActorLocation();
@@ -1048,11 +1324,14 @@ TSharedPtr<FJsonValue> FLevelHandlers::AimActorAt(const TSharedPtr<FJsonObject>&
 	auto Result = MCPSuccess();
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(Actor->GetActorRotation()));
 	Result->SetObjectField(TEXT("target"), MCPVec3ToJsonObject(TargetLocation));
 
-	// Rollback: restore the prior rotation via move_actor.
+	// Rollback: restore the prior rotation via move_actor, by path so the undo
+	// cannot land on a namesake (#983).
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 	Payload->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(PreviousRotation));
 	MCPSetRollback(Result, TEXT("move_actor"), Payload);
@@ -1091,13 +1370,32 @@ TSharedPtr<FJsonValue> FLevelHandlers::NavProjectPoint(const TSharedPtr<FJsonObj
 
 TSharedPtr<FJsonValue> FLevelHandlers::SelectActors(const TSharedPtr<FJsonObject>& Params)
 {
-	const TArray<TSharedPtr<FJsonValue>>* ActorLabelsArray = nullptr;
-	if (!Params->TryGetArrayField(TEXT("actorLabels"), ActorLabelsArray))
+	static const TArray<TSharedPtr<FJsonValue>> EmptySelection;
+	const TArray<TSharedPtr<FJsonValue>>* ActorLabelsArray = &EmptySelection;
+	const bool bHasLabels = Params->TryGetArrayField(TEXT("actorLabels"), ActorLabelsArray);
+	if (!bHasLabels) ActorLabelsArray = &EmptySelection;
+	if (!bHasLabels && !Params->HasField(TEXT("actorPaths")))
 	{
-		return MCPError(TEXT("Missing 'actorLabels' parameter"));
+		return MCPError(TEXT("Missing 'actorLabels' parameter (or 'actorPaths')"));
 	}
 
 	REQUIRE_EDITOR_WORLD(World);
+
+	// What was selected before, by path, so the inverse restores exactly these
+	// actors rather than whatever answers to their labels afterwards.
+	TArray<TSharedPtr<FJsonValue>> PreviousPaths;
+	TSet<FString> PreviousPathSet;
+	if (USelection* PreviousSelection = GEditor->GetSelectedActors())
+	{
+		for (int32 i = 0; i < PreviousSelection->Num(); i++)
+		{
+			if (AActor* Selected = Cast<AActor>(PreviousSelection->GetSelectedObject(i)))
+			{
+				PreviousPaths.Add(MakeShared<FJsonValueString>(Selected->GetPathName()));
+				PreviousPathSet.Add(Selected->GetPathName());
+			}
+		}
+	}
 
 	// Deselect all
 	GEditor->SelectNone(true, true, false);
@@ -1105,31 +1403,78 @@ TSharedPtr<FJsonValue> FLevelHandlers::SelectActors(const TSharedPtr<FJsonObject
 	TArray<TSharedPtr<FJsonValue>> SelectedArray;
 	TArray<TSharedPtr<FJsonValue>> NotFoundArray;
 
+	// #983: selection is the plural case, so a label naming several actors
+	// selects all of them rather than one at random. selectedPaths reports
+	// exactly which, and is what a follow-up write should target.
+	TArray<TSharedPtr<FJsonValue>> SelectedPathsArray;
 	for (const TSharedPtr<FJsonValue>& LabelValue : *ActorLabelsArray)
 	{
 		FString Label = LabelValue->AsString();
-		if (AActor* Match = FindActorByLabel(World, Label))
-		{
-			GEditor->SelectActor(Match, true, true, true);
-			SelectedArray.Add(MakeShared<FJsonValueString>(Label));
-		}
-		else
+		TArray<AActor*> Matches;
+		MCPCollectActorsByToken(World, Label, EMCPActorMatch::Label, Matches);
+		if (Matches.Num() == 0)
 		{
 			NotFoundArray.Add(MakeShared<FJsonValueString>(Label));
+			continue;
+		}
+		for (AActor* Match : Matches)
+		{
+			GEditor->SelectActor(Match, true, true, true);
+			SelectedPathsArray.Add(MakeShared<FJsonValueString>(Match->GetPathName()));
+		}
+		SelectedArray.Add(MakeShared<FJsonValueString>(Label));
+	}
+
+	// An explicit path list selects exactly what it names, with no label
+	// resolution in the way at all.
+	const TArray<TSharedPtr<FJsonValue>>* ActorPathsArray = nullptr;
+	if (Params->TryGetArrayField(TEXT("actorPaths"), ActorPathsArray))
+	{
+		for (const TSharedPtr<FJsonValue>& PathValue : *ActorPathsArray)
+		{
+			const FString Path = PathValue->AsString();
+			if (AActor* Match = MCPFindActorByPath(World, Path))
+			{
+				GEditor->SelectActor(Match, true, true, true);
+				SelectedPathsArray.Add(MakeShared<FJsonValueString>(Match->GetPathName()));
+				SelectedArray.Add(MakeShared<FJsonValueString>(Match->GetActorLabel()));
+			}
+			else
+			{
+				NotFoundArray.Add(MakeShared<FJsonValueString>(Path));
+			}
+		}
+	}
+
+	// Same set, same selection: a replay of this call changed nothing.
+	bool bUnchanged = SelectedPathsArray.Num() == PreviousPathSet.Num();
+	if (bUnchanged)
+	{
+		for (const TSharedPtr<FJsonValue>& PathValue : SelectedPathsArray)
+		{
+			if (!PreviousPathSet.Contains(PathValue->AsString())) { bUnchanged = false; break; }
 		}
 	}
 
 	auto Result = MCPSuccess();
 	Result->SetArrayField(TEXT("selected"), SelectedArray);
+	Result->SetArrayField(TEXT("selectedPaths"), SelectedPathsArray);
 	Result->SetArrayField(TEXT("notFound"), NotFoundArray);
-	Result->SetNumberField(TEXT("selectedCount"), SelectedArray.Num());
+	Result->SetNumberField(TEXT("selectedCount"), SelectedPathsArray.Num());
+	Result->SetBoolField(TEXT("unchanged"), bUnchanged);
+
+	// select_actors replaces the selection wholesale, so replaying it with the
+	// paths that were selected before restores it exactly.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetArrayField(TEXT("actorPaths"), PreviousPaths);
+	MCPSetRollback(Result, TEXT("select_actors"), Payload);
 
 	return MCPResult(Result);
 }
 TSharedPtr<FJsonValue> FLevelHandlers::AddComponentToActor(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	FString ComponentClass;
 	if (auto Err = RequireString(Params, TEXT("componentClass"), ComponentClass)) return Err;
@@ -1141,11 +1486,10 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddComponentToActor(const TSharedPtr<FJso
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
-	}
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	// Idempotency: check for an existing component with the same name on the actor.
 	FName CompName = FName(*ComponentName);
@@ -1161,6 +1505,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddComponentToActor(const TSharedPtr<FJso
 			auto ExistingResult = MCPSuccess();
 			MCPSetExisted(ExistingResult);
 			ExistingResult->SetStringField(TEXT("actorLabel"), ActorLabel);
+			ExistingResult->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 			ExistingResult->SetStringField(TEXT("componentName"), ComponentName);
 			ExistingResult->SetStringField(TEXT("componentClass"), Existing->GetClass()->GetName());
 			return MCPResult(ExistingResult);
@@ -1210,10 +1555,12 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddComponentToActor(const TSharedPtr<FJso
 	auto Result = MCPSuccess();
 	MCPSetCreated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ComponentName);
 	Result->SetStringField(TEXT("componentClass"), NewComponent->GetClass()->GetName());
 
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 	Payload->SetStringField(TEXT("componentName"), ComponentName);
 	MCPSetRollback(Result, TEXT("remove_component_from_actor"), Payload);
@@ -1225,14 +1572,16 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddComponentToActor(const TSharedPtr<FJso
 TSharedPtr<FJsonValue> FLevelHandlers::RemoveComponentFromActor(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 	FString ComponentName;
 	if (auto Err = RequireString(Params, TEXT("componentName"), ComponentName)) return Err;
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	const FName CompName(*ComponentName);
 	UActorComponent* Target = nullptr;
@@ -1245,12 +1594,25 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveComponentFromActor(const TSharedPtr
 	{
 		auto Noop = MCPSuccess();
 		Noop->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Noop->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 		Noop->SetStringField(TEXT("componentName"), ComponentName);
 		Noop->SetBoolField(TEXT("alreadyDeleted"), true);
 		return MCPResult(Noop);
 	}
 
 	const FString ComponentClass = Target->GetClass()->GetName();
+	// The PATH, not the short name, for the inverse: add_component_to_actor
+	// only reaches a short name through FindClassByShortName and a
+	// /Script/Engine. probe, neither of which resolves a Blueprint-generated
+	// component class.
+	const FString ComponentClassPath = Target->GetClass()->GetPathName();
+	// Two facts the inverse has to disclose. This loop searches GetComponents(),
+	// which includes native default subobjects and SCS components, so the thing
+	// being destroyed is not necessarily an instance component and is not
+	// necessarily replaceable.
+	const bool bWasInstanceComponent = Actor->GetInstanceComponents().Contains(Target);
+	const bool bWasRootComponent = (Target == Actor->GetRootComponent());
+
 	Actor->Modify();
 	Target->Modify();
 	Actor->RemoveInstanceComponent(Target);
@@ -1258,11 +1620,48 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveComponentFromActor(const TSharedPtr
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ComponentName);
 	Result->SetStringField(TEXT("componentClass"), ComponentClass);
+	Result->SetStringField(TEXT("componentClassPath"), ComponentClassPath);
 	Result->SetBoolField(TEXT("deleted"), true);
-	// Removing an instance component is not symmetrically reversible without a
-	// snapshot of its property state. No rollback record emitted by default.
+	Result->SetBoolField(TEXT("wasInstanceComponent"), bWasInstanceComponent);
+	Result->SetBoolField(TEXT("wasRootComponent"), bWasRootComponent);
+
+	if (bWasRootComponent)
+	{
+		// add_component_to_actor attaches a new SceneComponent to the actor's
+		// root, and the root is what was just destroyed. The inverse would
+		// attach to null and leave the actor rootless, which is worse than
+		// leaving it broken in the way the caller already broke it.
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The component removed was the actor's ROOT. add_component_to_actor attaches what it creates to the actor's root component, which no longer exists, so the inverse would leave the actor rootless rather than restore it. There is no action that sets an actor's root component, so this has to be repaired in the editor or by undoing the transaction."));
+		return MCPResult(Result);
+	}
+
+	// add_component_to_actor puts a component of the same class back on the
+	// same actor under the same name. Its property state is not captured here,
+	// so the replacement is a default-constructed component.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Payload->SetStringField(TEXT("componentName"), ComponentName);
+	Payload->SetStringField(TEXT("componentClass"), ComponentClassPath);
+	MCPSetRollback(Result, TEXT("add_component_to_actor"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), true);
+
+	FString LossNote =
+		TEXT("The replacement is a default-constructed component attached to the actor's root. Its property values, its own attachment parent and socket, and its relative transform are not restored. It is created with the same FName in the same outer as the object just destroyed, which the engine resolves by renaming rather than reusing, so the restored component's internal name can differ from the one reported here even though componentName matches.");
+	if (!bWasInstanceComponent)
+	{
+		// The lookup above searches GetComponents(), so this can and does
+		// happen: a native default subobject or an SCS component belongs to the
+		// class, and what comes back is an instance component instead.
+		LossNote += TEXT(" This component was NOT an instance component: it was a native default subobject or an SCS component that belongs to the actor's class. The inverse adds an INSTANCE component, so the actor ends up with a per-instance override where it previously had a class-owned component, and a construction-script rerun or a class recompile will not treat the two the same.");
+	}
+	LossNote += TEXT(" On a World Partition map the inverse resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded between this call and the replay.");
+	Result->SetStringField(TEXT("rollbackNote"), LossNote);
 	return MCPResult(Result);
 }
 
@@ -1272,6 +1671,56 @@ TSharedPtr<FJsonValue> FLevelHandlers::LoadLevel(const TSharedPtr<FJsonObject>& 
 	if (auto Err = RequireString(Params, TEXT("levelPath"), LevelPath)) return Err;
 
 	if (!GEditor) return MCPError(TEXT("GEditor not available"));
+
+	// "Open level X" inverts to opening the level that was open, which has to
+	// be read before the swap.
+	//
+	// The test is whether the package EXISTS ON DISK, not what mount it sits
+	// under. A /Game or /Engine prefix check would call a map in a plugin's
+	// content mount unreopenable, which is false: it is saved, it is mounted
+	// and load_level takes it. Only an untitled or temporary world genuinely
+	// has no path that reopens it, and that is what DoesPackageExist answers.
+	FString PreviousLevelPath;
+	if (UWorld* PreviousWorld = GEditor->GetEditorWorldContext().World())
+	{
+		if (UPackage* PreviousPackage = PreviousWorld->GetOutermost())
+		{
+			const FString PreviousName = PreviousPackage->GetName();
+			if (!PreviousName.IsEmpty() && FPackageName::DoesPackageExist(PreviousName))
+			{
+				PreviousLevelPath = PreviousName;
+			}
+		}
+	}
+	// Both sides reduced to a package name before comparing. What was captured
+	// above is a package name and what the caller passes is commonly the object
+	// path form (/Game/Maps/Foo.Foo), so comparing them raw reports "not the
+	// same map" for the same map.
+	const FString RequestedPackageName = FPackageName::ObjectPathToPackageName(LevelPath);
+	const bool bAlreadyOpen = !PreviousLevelPath.IsEmpty() && PreviousLevelPath == RequestedPackageName;
+
+	// Short-circuit, and this is the whole point of the flag. Falling through
+	// would end the play session, run two full-purge garbage collections and
+	// reload the map from disk, throwing away every unsaved change to the very
+	// map the response then calls "already open". A replayed step must not do
+	// that.
+	if (bAlreadyOpen)
+	{
+		auto Noop = MCPSuccess();
+		Noop->SetStringField(TEXT("levelPath"), LevelPath);
+		Noop->SetStringField(TEXT("previousLevelPath"), PreviousLevelPath);
+		Noop->SetBoolField(TEXT("alreadyOpen"), true);
+		Noop->SetBoolField(TEXT("unchanged"), true);
+		Noop->SetBoolField(TEXT("endedPlaySession"), false);
+		if (UWorld* OpenWorld = GEditor->GetEditorWorldContext().World())
+		{
+			Noop->SetStringField(TEXT("worldName"), OpenWorld->GetName());
+			Noop->SetStringField(TEXT("worldPath"), OpenWorld->GetPathName());
+		}
+		Noop->SetStringField(TEXT("note"),
+			TEXT("This map was already the open one, so nothing was reloaded: no play session was ended, no garbage collection ran and no unsaved change was discarded. There is no rollback because nothing changed."));
+		return MCPResult(Noop);
+	}
 
 	// #590/#589: loading a map right after a PIE session (or a level-script
 	// recompile / duplicate) fatally asserts "World Memory Leaks: N leaks
@@ -1314,7 +1763,193 @@ TSharedPtr<FJsonValue> FLevelHandlers::LoadLevel(const TSharedPtr<FJsonObject>& 
 
 	Result->SetStringField(TEXT("levelPath"), LevelPath);
 	Result->SetBoolField(TEXT("endedPlaySession"), bEndedPIE);
+	// The already-open case returned above, so reaching here is a real load.
+	Result->SetBoolField(TEXT("alreadyOpen"), false);
+	Result->SetBoolField(TEXT("unchanged"), false);
 
+	if (!PreviousLevelPath.IsEmpty())
+	{
+		Result->SetStringField(TEXT("previousLevelPath"), PreviousLevelPath);
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("levelPath"), PreviousLevelPath);
+		MCPSetRollback(Result, TEXT("load_level"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Reopening the previous map loads it from disk. Unsaved in-memory changes to it were discarded by this load and do not come back, and any play session this call ended is not restarted."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The map that was open has no package file on disk, so no levelPath reopens it. That is an untitled or temporary world; a saved map on any mounted content path, a plugin's included, does get an inverse."));
+	}
+
+	return MCPResult(Result);
+}
+
+int32 FLevelHandlers::ClearBlueprintGraphNodes(
+	UBlueprint* Blueprint,
+	bool bDryRun,
+	TArray<TSharedPtr<FJsonValue>>& OutGraphs)
+{
+	if (!Blueprint)
+	{
+		return 0;
+	}
+
+	TArray<UEdGraph*> Graphs;
+	Blueprint->GetAllGraphs(Graphs);
+	int32 NodeCount = 0;
+
+	for (UEdGraph* Graph : Graphs)
+	{
+		if (!Graph || Graph->Nodes.IsEmpty())
+		{
+			continue;
+		}
+
+		TArray<TSharedPtr<FJsonValue>> Nodes;
+		TArray<UEdGraphNode*> GraphNodes;
+		GraphNodes.Reserve(Graph->Nodes.Num());
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			GraphNodes.Add(Node);
+		}
+		if (!bDryRun)
+		{
+			Graph->Modify();
+		}
+		for (UEdGraphNode* Node : GraphNodes)
+		{
+			if (!Node)
+			{
+				continue;
+			}
+
+			auto NodeJson = MakeShared<FJsonObject>();
+			NodeJson->SetStringField(TEXT("name"), Node->GetName());
+			NodeJson->SetStringField(TEXT("classPath"), Node->GetClass()->GetPathName());
+			Nodes.Add(MakeShared<FJsonValueObject>(NodeJson));
+			++NodeCount;
+
+			if (!bDryRun)
+			{
+				Node->Modify();
+				FBlueprintEditorUtils::RemoveNode(Blueprint, Node, /*bDontRecompile*/ true);
+			}
+		}
+
+		auto GraphJson = MakeShared<FJsonObject>();
+		GraphJson->SetStringField(TEXT("name"), Graph->GetName());
+		GraphJson->SetNumberField(TEXT("nodeCount"), Nodes.Num());
+		GraphJson->SetArrayField(TEXT("nodes"), Nodes);
+		OutGraphs.Add(MakeShared<FJsonValueObject>(GraphJson));
+	}
+
+	return NodeCount;
+}
+
+TSharedPtr<FJsonValue> FLevelHandlers::ClearLevelScript(const TSharedPtr<FJsonObject>& Params)
+{
+	if (!GEditor)
+	{
+		return MCPError(TEXT("GEditor not available"));
+	}
+
+	UWorld* World = GEditor->GetEditorWorldContext().World();
+	if (!World || !World->PersistentLevel)
+	{
+		return MCPError(TEXT("No persistent editor level is loaded"));
+	}
+
+	const bool bDryRun = OptionalBool(Params, TEXT("dryRun"), true);
+	const bool bSave = OptionalBool(Params, TEXT("save"), false);
+	if (!bDryRun && bSave && World->GetOutermost()->IsDirty())
+	{
+		return MCPError(TEXT("Current level already has unsaved changes; save or discard them before clear_level_script with save=true"));
+	}
+	ULevelScriptBlueprint* LevelScript =
+		World->PersistentLevel->GetLevelScriptBlueprint(/*bDontCreate*/ true);
+
+	TArray<TSharedPtr<FJsonValue>> Graphs;
+	TArray<TSharedPtr<FJsonValue>> Variables;
+	int32 NodeCount = 0;
+	int32 VariableCount = 0;
+	bool bCompileSucceeded = true;
+	bool bSaved = false;
+
+	if (LevelScript)
+	{
+		TArray<FName> VariableNames;
+		VariableNames.Reserve(LevelScript->NewVariables.Num());
+		for (const FBPVariableDescription& Variable : LevelScript->NewVariables)
+		{
+			VariableNames.Add(Variable.VarName);
+			Variables.Add(MakeShared<FJsonValueString>(Variable.VarName.ToString()));
+		}
+		VariableCount = VariableNames.Num();
+
+		if (bDryRun)
+		{
+			NodeCount = ClearBlueprintGraphNodes(LevelScript, true, Graphs);
+		}
+		else
+		{
+			const FScopedTransaction Transaction(
+				NSLOCTEXT("UEMCPBridge", "ClearLevelScript", "MCP clear level script"));
+			World->Modify();
+			World->PersistentLevel->Modify();
+			LevelScript->Modify();
+			NodeCount = ClearBlueprintGraphNodes(LevelScript, false, Graphs);
+			for (const FName VariableName : VariableNames)
+			{
+				FBlueprintEditorUtils::RemoveMemberVariable(LevelScript, VariableName);
+			}
+
+			if (NodeCount > 0 || VariableCount > 0)
+			{
+				FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(LevelScript);
+				FKismetEditorUtilities::CompileBlueprint(LevelScript);
+				bCompileSucceeded = LevelScript->Status != BS_Error;
+				World->MarkPackageDirty();
+				if (!bCompileSucceeded)
+				{
+					return MCPError(TEXT("Level script nodes were cleared but compilation failed; the level was not saved and the change can be undone"));
+				}
+			}
+
+			if (bSave && (NodeCount > 0 || VariableCount > 0))
+			{
+				ULevelEditorSubsystem* LevelEditorSubsystem =
+					GEditor->GetEditorSubsystem<ULevelEditorSubsystem>();
+				if (!LevelEditorSubsystem)
+				{
+					return MCPError(TEXT("LevelEditorSubsystem not available; level was changed but not saved"));
+				}
+				bSaved = LevelEditorSubsystem->SaveCurrentLevel();
+				if (!bSaved)
+				{
+					return MCPError(TEXT("Level script was cleared and compiled, but the current level could not be saved"));
+				}
+			}
+		}
+	}
+
+	auto Result = MCPSuccess();
+	Result->SetStringField(TEXT("levelPath"), World->GetOutermost()->GetName());
+	Result->SetBoolField(TEXT("dryRun"), bDryRun);
+	Result->SetBoolField(TEXT("hasLevelScript"), LevelScript != nullptr);
+	Result->SetNumberField(TEXT("graphCount"), Graphs.Num());
+	Result->SetNumberField(TEXT("nodeCount"), NodeCount);
+	Result->SetArrayField(TEXT("graphs"), Graphs);
+	Result->SetNumberField(TEXT("variableCount"), VariableCount);
+	Result->SetArrayField(TEXT("variables"), Variables);
+	Result->SetBoolField(TEXT("compileSucceeded"), bCompileSucceeded);
+	Result->SetBoolField(TEXT("saved"), bSaved);
+	Result->SetBoolField(TEXT("unchanged"), bDryRun || (NodeCount == 0 && VariableCount == 0));
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("There is no action that rebuilds a level blueprint's graphs. The response names every node and variable removed, but a node's pins, its connections and its literal values are not captured, so nothing can replay them. Undo in the editor is the recovery path while the transaction is still on the stack, and clearing with save=false is what keeps it there."));
 	return MCPResult(Result);
 }
 
@@ -1380,7 +2015,7 @@ static UActorComponent* FindNamedComponentOnActor(AActor* Actor, const FString& 
 TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	FString ComponentName = OptionalString(Params, TEXT("componentName"));
 
@@ -1401,12 +2036,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 	}
 	const bool bRuntimeWorld = World->IsGameWorld();
 
-	AActor* TargetActor = FindActorByLabelNameOrPath(World, ActorLabel);
-	if (!TargetActor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found in the %s world: %s"),
-			bRuntimeWorld ? TEXT("PIE") : TEXT("editor"), *ActorLabel));
-	}
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelNameOrPath;
+	ActorSel.WorldLabel = bRuntimeWorld ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* TargetActor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!TargetActor) return ActorErr;
+	ActorLabel = TargetActor->GetActorLabel();
 
 	UActorComponent* TargetComp = FindComponentOnActor(TargetActor, ComponentName);
 	if (!TargetComp)
@@ -1426,24 +2062,65 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 	UStruct* CurrentStruct = TargetComp->GetClass();
 	void* CurrentContainer = TargetComp;
 	FProperty* Prop = nullptr;
+	// #927: same fixed-array indexing as set_actor_property. A component
+	// property declared `float Foo[4]` is one FProperty with ArrayDim 4, and
+	// without an index every write lands on element 0.
+	int32 LeafArrayIndex = 0;
 	for (int32 i = 0; i < PathParts.Num(); ++i)
 	{
-		FProperty* SegmentProp = CurrentStruct->FindPropertyByName(FName(*PathParts[i]));
+		FString Token = PathParts[i];
+		int32 SegmentIndex = 0;
+		bool bHasSegmentIndex = false;
+		{
+			int32 OpenBracket = INDEX_NONE;
+			int32 CloseBracket = INDEX_NONE;
+			if (Token.FindChar(TEXT('['), OpenBracket) &&
+				Token.FindChar(TEXT(']'), CloseBracket) &&
+				CloseBracket > OpenBracket)
+			{
+				SegmentIndex = FCString::Atoi(*Token.Mid(OpenBracket + 1, CloseBracket - OpenBracket - 1));
+				Token = Token.Left(OpenBracket);
+				bHasSegmentIndex = true;
+			}
+		}
+
+		FProperty* SegmentProp = CurrentStruct->FindPropertyByName(FName(*Token));
 		if (!SegmentProp)
 		{
-			return MCPError(FString::Printf(TEXT("Property '%s' not found at '%s'"), *PathParts[i], *PropertyName));
+			return MCPError(FString::Printf(TEXT("Property '%s' not found at '%s'"), *Token, *PropertyName));
+		}
+		if (bHasSegmentIndex)
+		{
+			if (CastField<FArrayProperty>(SegmentProp))
+			{
+				return MCPError(FString::Printf(
+					TEXT("'%s' is a TArray. Indexing a dynamic array is not supported here; use asset(set_property) for dotted TArray paths. An index on this action addresses a C-style fixed array such as `float Foo[4]`."),
+					*Token));
+			}
+			if (SegmentProp->ArrayDim <= 1)
+			{
+				return MCPError(FString::Printf(
+					TEXT("'%s' is not a fixed array, so it cannot be indexed [%d]"), *Token, SegmentIndex));
+			}
+			if (SegmentIndex < 0 || SegmentIndex >= SegmentProp->ArrayDim)
+			{
+				return MCPError(FString::Printf(
+					TEXT("Index %d is out of range on '%s', which has ArrayDim %d"),
+					SegmentIndex, *Token, SegmentProp->ArrayDim));
+			}
 		}
 		if (i < PathParts.Num() - 1)
 		{
 			if (FStructProperty* SP = CastField<FStructProperty>(SegmentProp))
 			{
-				CurrentContainer = SP->ContainerPtrToValuePtr<void>(CurrentContainer);
+				CurrentContainer = SP->ContainerPtrToValuePtr<void>(CurrentContainer, SegmentIndex);
 				CurrentStruct = SP->Struct;
 			}
 			else if (FObjectProperty* OP = CastField<FObjectProperty>(SegmentProp))
 			{
 				// #305: descend through Instanced UObject sub-objects.
-				UObject* SubObject = OP->GetObjectPropertyValue(OP->ContainerPtrToValuePtr<void>(CurrentContainer));
+				UObject* SubObject = OP->GetObjectPropertyValue(
+					OP->ContainerPtrToValuePtr<void>(CurrentContainer, SegmentIndex));
 				if (!SubObject)
 				{
 					return MCPError(FString::Printf(
@@ -1463,6 +2140,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 		else
 		{
 			Prop = SegmentProp;
+			LeafArrayIndex = SegmentIndex;
 		}
 	}
 
@@ -1472,7 +2150,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 		return MCPError(TEXT("Missing 'value' parameter"));
 	}
 
-	void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(CurrentContainer);
+	void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(CurrentContainer, LeafArrayIndex);
 
 	// Capture previous value as a string for self-inverse rollback.
 	FString PreviousValueStr;
@@ -1509,9 +2187,21 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 						// Skip obvious non-identifiers
 						if (Token != TEXT("True") && Token != TEXT("False") && Token != TEXT("None") && !Token.IsNumeric())
 						{
-							if (AActor* Resolved = FindActorByLabel(World, Token))
+							// #983: a duplicated label here would wire the
+							// struct's object reference to whichever namesake
+							// the iterator reached first, so it is refused.
+							// An unmatched token is left alone, as before: it
+							// is probably an enum literal, not an actor.
+							TArray<AActor*> TokenMatches;
+							MCPCollectActorsByToken(World, Token, EMCPActorMatch::Label, TokenMatches);
+							if (TokenMatches.Num() > 1)
 							{
-								Result.Append(Resolved->GetPathName());
+								return MCPAmbiguousActorError(
+									Token, TEXT("value"), TEXT("actorPath"), TEXT("editor label"), TokenMatches);
+							}
+							if (TokenMatches.Num() == 1)
+							{
+								Result.Append(TokenMatches[0]->GetPathName());
 								i = End;
 								goto AppendDone;
 							}
@@ -1571,12 +2261,15 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 	auto Result = MCPSuccess();
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
 	Result->SetStringField(TEXT("componentClass"), TargetComp->GetClass()->GetName());
 	Result->SetStringField(TEXT("propertyName"), PropertyName);
 	Result->SetStringField(TEXT("previousValue"), PreviousValueStr);
 
-	// Self-inverse: same handler with previous value as string.
+	// Self-inverse: same handler with previous value as string, addressed by
+	// path so the undo cannot land on a namesake (#983).
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 	if (!ComponentName.IsEmpty()) Payload->SetStringField(TEXT("componentName"), ComponentName);
 	Payload->SetStringField(TEXT("propertyName"), PropertyName);
@@ -1593,7 +2286,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetComponentProperty(const TSharedPtr<FJs
 TSharedPtr<FJsonValue> FLevelHandlers::GetComponentDetails(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	const FString ComponentName = OptionalString(Params, TEXT("componentName"));
 	// #584: optionally dump arbitrary UPROPERTY values (custom fields,
@@ -1608,11 +2301,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentDetails(const TSharedPtr<FJso
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(FString::Printf(TEXT("World not available for scope '%s'"), *WorldScope));
 
-	AActor* TargetActor = FindActorByLabelNameOrPath(World, ActorLabel);
-	if (!TargetActor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
-	}
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelNameOrPath;
+	ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* TargetActor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!TargetActor) return ActorErr;
+	ActorLabel = TargetActor->GetActorLabel();
 
 	auto DescribeComponent = [bIncludeValues, &PropFilter](UActorComponent* Comp) -> TSharedPtr<FJsonObject>
 	{
@@ -1656,9 +2351,9 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentDetails(const TSharedPtr<FJso
 				FProperty* Prop = *It;
 				const FString PName = Prop->GetName();
 				if (PropFilter.Num() > 0 && !PropFilter.Contains(PName)) continue;
-				FString Exported;
-				Prop->ExportText_Direct(Exported, Prop->ContainerPtrToValuePtr<void>(Comp), Prop->ContainerPtrToValuePtr<void>(Comp), Comp, PPF_None);
-				Values->SetStringField(PName, Exported);
+				// #927: fixed arrays come back as a JSON array of elements
+				// rather than as element 0 wearing the whole property's name.
+				Values->SetField(PName, MCPExportPropertyValue(Prop, Comp));
 			}
 			Obj->SetObjectField(TEXT("values"), Values);
 		}
@@ -1667,6 +2362,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetComponentDetails(const TSharedPtr<FJso
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
 
 	if (!ComponentName.IsEmpty())
 	{
@@ -1820,7 +2516,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetWorldSettings(const TSharedPtr<FJsonOb
 TSharedPtr<FJsonValue> FLevelHandlers::SetActorMaterial(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	FString MaterialPath;
 	if (auto Err = RequireString(Params, TEXT("materialPath"), MaterialPath)) return Err;
@@ -1829,11 +2525,10 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorMaterial(const TSharedPtr<FJsonOb
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
-	}
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *MaterialPath);
 	if (!Material)
@@ -1860,6 +2555,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorMaterial(const TSharedPtr<FJsonOb
 	auto Result = MCPSuccess();
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("materialPath"), MaterialPath);
 	Result->SetNumberField(TEXT("slotIndex"), SlotIndex);
 	Result->SetStringField(TEXT("previousMaterialPath"), PreviousMaterialPath);
@@ -1870,6 +2566,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorMaterial(const TSharedPtr<FJsonOb
 	if (!PreviousMaterialPath.IsEmpty())
 	{
 		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 		Payload->SetStringField(TEXT("materialPath"), PreviousMaterialPath);
 		Payload->SetNumberField(TEXT("slotIndex"), SlotIndex);
@@ -2119,7 +2816,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetRVTSummary(const TSharedPtr<FJsonObjec
 TSharedPtr<FJsonValue> FLevelHandlers::SetWaterBodyProperty(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 	FString PropertyName;
 	if (auto Err = RequireString(Params, TEXT("propertyName"), PropertyName)) return Err;
 
@@ -2136,8 +2833,10 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetWaterBodyProperty(const TSharedPtr<FJs
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	UClass* WBClass = LoadClass<UActorComponent>(nullptr, TEXT("/Script/Water.WaterBodyComponent"));
 	if (!WBClass)
@@ -2159,8 +2858,19 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetWaterBodyProperty(const TSharedPtr<FJs
 
 	WBComp->Modify();
 	void* Addr = Prop->ContainerPtrToValuePtr<void>(WBComp);
+	// Read the value out in the same export-text form this handler imports, so
+	// the inverse is literally the call that puts the old value back.
+	FString PreviousValue;
+	Prop->ExportTextItem_Direct(PreviousValue, Addr, nullptr, WBComp, PPF_None);
 	const TCHAR* R = Prop->ImportText_Direct(*ValueStr, Addr, WBComp, PPF_None);
 	if (R == nullptr) return MCPError(FString::Printf(TEXT("ImportText failed for '%s'"), *ValueStr));
+
+	// Read back in the same form to say whether the write moved anything. The
+	// caller's text and the export text are not comparable ("1" against
+	// "1.000000"), so the comparison has to be export against export.
+	FString WrittenValue;
+	Prop->ExportTextItem_Direct(WrittenValue, Addr, nullptr, WBComp, PPF_None);
+	const bool bValueChanged = WrittenValue != PreviousValue;
 
 	// Fire PostEditChangeProperty so the water body rebuilds / re-renders.
 	FPropertyChangedEvent Evt(Prop);
@@ -2168,32 +2878,52 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetWaterBodyProperty(const TSharedPtr<FJs
 	Actor->MarkPackageDirty();
 
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	if (bValueChanged) MCPSetUpdated(Result); else Result->SetBoolField(TEXT("updated"), false);
+	Result->SetBoolField(TEXT("unchanged"), !bValueChanged);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), WBComp->GetName());
 	Result->SetStringField(TEXT("componentClass"), WBComp->GetClass()->GetName());
 	Result->SetStringField(TEXT("propertyName"), PropertyName);
 	Result->SetStringField(TEXT("value"), ValueStr);
+	Result->SetStringField(TEXT("previousValue"), PreviousValue);
+
+	// The undo travels by actor path so replaying it cannot land on a namesake.
+	// Emitted only when the value actually moved: restoring a value that was
+	// already there is a second write, not an undo.
+	if (bValueChanged)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetStringField(TEXT("propertyName"), PropertyName);
+		Payload->SetStringField(TEXT("value"), PreviousValue);
+		MCPSetRollback(Result, TEXT("set_water_body_property"), Payload);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("On a World Partition map the inverse resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded between this call and the replay."));
+	}
 	return MCPResult(Result);
 }
 
 // ─── #188 get_actor_bounds ──────────────────────────────────────────
 // Returns the axis-aligned bounding box (origin + extent) for an actor
-// found by its editor label.
+// named by its editor label or its object path.
 TSharedPtr<FJsonValue> FLevelHandlers::GetActorBounds(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	const FString WorldScope = OptionalString(Params, TEXT("world"), TEXT("editor"));
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(FString::Printf(TEXT("World not available for scope '%s'"), *WorldScope));
 
-	AActor* Actor = FindActorByLabelNameOrPath(World, ActorLabel);
-	if (!Actor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
-	}
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelNameOrPath;
+	ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	FVector Origin;
 	FVector Extent;
@@ -2225,6 +2955,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetActorBounds(const TSharedPtr<FJsonObje
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetObjectField(TEXT("origin"), OriginObj);
 	Result->SetObjectField(TEXT("extent"), ExtentObj);
 	return MCPResult(Result);
@@ -2270,15 +3001,16 @@ TSharedPtr<FJsonValue> FLevelHandlers::ResolveActor(const TSharedPtr<FJsonObject
 }
 
 // #202/#230: generic per-instance UPROPERTY writer for level actors. Resolves
-// the actor by label, walks dotted property paths, and routes the value
-// through the recursive JSON setter so object refs / vectors / nested
-// structs all apply. The optional `force` flag flips off the EditDefaultsOnly
-// gate so per-instance overrides on EditDefaultsOnly properties go through
-// (the per-instance value always existed - the editor UI just hides it).
+// the actor by label or object path, walks dotted property paths, and routes
+// the value through the recursive JSON setter so object refs / vectors /
+// nested structs all apply. The optional `force` flag flips off the
+// EditDefaultsOnly gate so per-instance overrides on EditDefaultsOnly
+// properties go through (the per-instance value always existed - the editor
+// UI just hides it).
 TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	FString PropertyName;
 	if (auto Err = RequireString(Params, TEXT("propertyName"), PropertyName)) return Err;
@@ -2299,19 +3031,22 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 	}
 
 	AActor* TargetActor = nullptr;
-	const bool bWorldSettings = ActorLabel.Equals(TEXT("WorldSettings"), ESearchCase::IgnoreCase);
+	const bool bWorldSettings =
+		ActorLabel.Equals(TEXT("WorldSettings"), ESearchCase::IgnoreCase)
+		&& !Params->HasField(TEXT("actorPath"));
 	if (bWorldSettings)
 	{
 		TargetActor = World->GetWorldSettings();
+		if (!TargetActor) return MCPError(TEXT("World settings not available"));
 	}
 	else
 	{
-		TargetActor = FindActorByLabel(World, ActorLabel);
-	}
-
-	if (!TargetActor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+		TSharedPtr<FJsonValue> ActorErr;
+		FMCPActorSelector ActorSel;
+		ActorSel.WorldLabel = World->IsGameWorld() ? TEXT("PIE") : TEXT("editor");
+		TargetActor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+		if (!TargetActor) return ActorErr;
+		ActorLabel = TargetActor->GetActorLabel();
 	}
 
 	TArray<FString> PathParts;
@@ -2321,15 +3056,62 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 	UStruct* CurrentStruct = TargetActor->GetClass();
 	void* CurrentContainer = TargetActor;
 	FProperty* Prop = nullptr;
+	// #927: the leaf element of a C-style fixed array, `int32 Foo[3]`. That is
+	// ONE FProperty with ArrayDim == 3, so without an index the write lands on
+	// element 0 and the other elements are unreachable. The read side has the
+	// mirror of this bug; a read that shows three tiers and a write that can
+	// only reach the first is not a usable pair.
+	int32 LeafArrayIndex = 0;
 	for (int32 i = 0; i < PathParts.Num(); ++i)
 	{
-		FProperty* Seg = CurrentStruct->FindPropertyByName(FName(*PathParts[i]));
-		if (!Seg) return MCPError(FString::Printf(TEXT("Property '%s' not found at '%s'"), *PathParts[i], *PropertyName));
+		FString Token = PathParts[i];
+		int32 SegmentIndex = 0;
+		bool bHasSegmentIndex = false;
+		{
+			int32 OpenBracket = INDEX_NONE;
+			int32 CloseBracket = INDEX_NONE;
+			if (Token.FindChar(TEXT('['), OpenBracket) &&
+				Token.FindChar(TEXT(']'), CloseBracket) &&
+				CloseBracket > OpenBracket)
+			{
+				SegmentIndex = FCString::Atoi(*Token.Mid(OpenBracket + 1, CloseBracket - OpenBracket - 1));
+				Token = Token.Left(OpenBracket);
+				bHasSegmentIndex = true;
+			}
+		}
+
+		FProperty* Seg = CurrentStruct->FindPropertyByName(FName(*Token));
+		if (!Seg) return MCPError(FString::Printf(TEXT("Property '%s' not found at '%s'"), *Token, *PropertyName));
+
+		if (bHasSegmentIndex)
+		{
+			if (CastField<FArrayProperty>(Seg))
+			{
+				// A TArray element needs the shared resolver's array helper,
+				// which this walker does not have. Say which action does
+				// rather than writing element 0 and calling it a success.
+				return MCPError(FString::Printf(
+					TEXT("'%s' is a TArray. Indexing a dynamic array is not supported here; use asset(set_property) for dotted TArray paths. An index on this action addresses a C-style fixed array such as `int32 Foo[3]`."),
+					*Token));
+			}
+			if (Seg->ArrayDim <= 1)
+			{
+				return MCPError(FString::Printf(
+					TEXT("'%s' is not a fixed array, so it cannot be indexed [%d]"), *Token, SegmentIndex));
+			}
+			if (SegmentIndex < 0 || SegmentIndex >= Seg->ArrayDim)
+			{
+				return MCPError(FString::Printf(
+					TEXT("Index %d is out of range on '%s', which has ArrayDim %d"),
+					SegmentIndex, *Token, Seg->ArrayDim));
+			}
+		}
+
 		if (i < PathParts.Num() - 1)
 		{
 			if (FStructProperty* SP = CastField<FStructProperty>(Seg))
 			{
-				CurrentContainer = SP->ContainerPtrToValuePtr<void>(CurrentContainer);
+				CurrentContainer = SP->ContainerPtrToValuePtr<void>(CurrentContainer, SegmentIndex);
 				CurrentStruct = SP->Struct;
 			}
 			// #305: descend through Instanced UObject sub-objects too. The path
@@ -2338,7 +3120,8 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 			// rejection forced execute_python on every instanced-subobject write.
 			else if (FObjectProperty* OP = CastField<FObjectProperty>(Seg))
 			{
-				UObject* SubObject = OP->GetObjectPropertyValue(OP->ContainerPtrToValuePtr<void>(CurrentContainer));
+				UObject* SubObject = OP->GetObjectPropertyValue(
+					OP->ContainerPtrToValuePtr<void>(CurrentContainer, SegmentIndex));
 				if (!SubObject)
 				{
 					return MCPError(FString::Printf(
@@ -2358,6 +3141,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 		else
 		{
 			Prop = Seg;
+			LeafArrayIndex = SegmentIndex;
 		}
 	}
 
@@ -2369,7 +3153,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 		Prop->PropertyFlags &= ~CPF_DisableEditOnInstance;
 	}
 
-	void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(CurrentContainer);
+	void* ValuePtr = Prop->ContainerPtrToValuePtr<void>(CurrentContainer, LeafArrayIndex);
 
 	FString PrevValue;
 	Prop->ExportText_Direct(PrevValue, ValuePtr, ValuePtr, TargetActor, PPF_None);
@@ -2377,15 +3161,30 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 	TargetActor->Modify();
 
 	// If the JSON value is a string and the property is an object reference,
-	// try resolving the string as an actor label first so callers can write
-	// {value: "Hopper_01"} for AHopper* references.
+	// try resolving the string as an actor label or object path first, so
+	// callers can write {value: "Hopper_01"} for AHopper* references and hand
+	// back an actorPath when the label is not unique.
 	TSharedPtr<FJsonValue> Value = *ValueField;
 	if (Value->Type == EJson::String)
 	{
 		FString S = Value->AsString();
 		if (FObjectProperty* OP = CastField<FObjectProperty>(Prop))
 		{
-			AActor* RefActor = FindActorByLabel(World, S);
+			// LabelNameOrPath, where this used to be label alone: the value
+			// slot has to take an actorPath back, which is the whole point of
+			// returning one. An actor object path contains ":PersistentLevel."
+			// and so cannot collide with an asset path, and a value matching
+			// nothing still falls through to the generic setter as before.
+			TArray<AActor*> RefMatches;
+			MCPCollectActorsByToken(World, S, EMCPActorMatch::LabelNameOrPath, RefMatches);
+			// #983: wiring a reference to whichever namesake came first is the
+			// silent wrong write this issue is about, so it is refused here too.
+			if (RefMatches.Num() > 1)
+			{
+				Prop->PropertyFlags = OriginalFlags;
+				return MCPAmbiguousActorError(S, TEXT("value"), TEXT("actorPath"), TEXT("editor label"), RefMatches);
+			}
+			AActor* RefActor = RefMatches.Num() == 1 ? RefMatches[0] : nullptr;
 			if (RefActor && RefActor->IsA(OP->PropertyClass))
 			{
 				OP->SetObjectPropertyValue(ValuePtr, RefActor);
@@ -2423,7 +3222,16 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorProperty(const TSharedPtr<FJsonOb
 				{
 					FString Label;
 					(*Items)[i]->TryGetString(Label);
-					AActor* Ref = FindActorByLabel(World, Label);
+					TArray<AActor*> ElementMatches;
+					MCPCollectActorsByToken(World, Label, EMCPActorMatch::LabelNameOrPath, ElementMatches);
+					if (ElementMatches.Num() > 1)
+					{
+						// #983: one ambiguous entry poisons the whole array,
+						// so the write is refused before any element lands.
+						Prop->PropertyFlags = OriginalFlags;
+						return MCPAmbiguousActorError(Label, TEXT("value"), TEXT("actorPath"), TEXT("editor label"), ElementMatches);
+					}
+					AActor* Ref = ElementMatches.Num() == 1 ? ElementMatches[0] : nullptr;
 					if (!Ref)
 					{
 						Prop->PropertyFlags = OriginalFlags;
@@ -2460,10 +3268,13 @@ WriteDone:
 	auto Result = MCPSuccess();
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
 	Result->SetStringField(TEXT("propertyName"), PropertyName);
 	Result->SetStringField(TEXT("previousValue"), PrevValue);
 
+	// The undo travels by path so replaying it cannot land on a namesake (#983).
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	if (!bWorldSettings) Payload->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
 	Payload->SetStringField(TEXT("propertyName"), PropertyName);
 	Payload->SetStringField(TEXT("value"), PrevValue);
@@ -2512,9 +3323,28 @@ TSharedPtr<FJsonValue> FLevelHandlers::ReadActorMotion(const TSharedPtr<FJsonObj
 			FString L; if (V->TryGetString(L) && !L.IsEmpty()) Labels.Add(L);
 		}
 	}
-	if (Labels.Num() == 0)
+	// #983: the same list spelled as object paths, which is what a caller
+	// reaches for when several actors share a label. These are kept apart from
+	// the label list and resolved by MCPFindActorByPath rather than folded into
+	// the label token tier, so the export-text form and a case difference both
+	// resolve here exactly as they do everywhere else.
+	TArray<FString> Paths;
+	FString SinglePath;
+	if (Params->TryGetStringField(TEXT("actorPath"), SinglePath) && !SinglePath.IsEmpty())
 	{
-		return MCPError(TEXT("Pass at least one of 'actorLabel' or 'actorLabels'"));
+		Paths.Add(SinglePath);
+	}
+	const TArray<TSharedPtr<FJsonValue>>* PathsArr = nullptr;
+	if (Params->TryGetArrayField(TEXT("actorPaths"), PathsArr) && PathsArr)
+	{
+		for (const TSharedPtr<FJsonValue>& V : *PathsArr)
+		{
+			FString P; if (V->TryGetString(P) && !P.IsEmpty()) Paths.Add(P);
+		}
+	}
+	if (Labels.Num() == 0 && Paths.Num() == 0)
+	{
+		return MCPError(TEXT("Pass at least one of 'actorLabel', 'actorLabels', 'actorPath' or 'actorPaths'"));
 	}
 
 	auto VecToJson = [](const FVector& V) -> TSharedPtr<FJsonObject>
@@ -2532,16 +3362,37 @@ TSharedPtr<FJsonValue> FLevelHandlers::ReadActorMotion(const TSharedPtr<FJsonObj
 
 	TArray<TSharedPtr<FJsonValue>> Samples;
 	TArray<TSharedPtr<FJsonValue>> Missing;
+	TArray<AActor*> Targets;
 	for (const FString& Label : Labels)
 	{
-		AActor* Actor = FindActorByLabel(TargetWorld, Label);
-		if (!Actor)
+		// #983: this is a read, and a plural one, so a label naming several
+		// actors samples all of them rather than one at random. Each row
+		// carries actorPath, which is what a follow-up write should target.
+		TArray<AActor*> Matches;
+		MCPCollectActorsByToken(TargetWorld, Label, EMCPActorMatch::LabelNameOrPath, Matches);
+		if (Matches.Num() == 0)
 		{
 			Missing.Add(MakeShared<FJsonValueString>(Label));
 			continue;
 		}
+		for (AActor* Match : Matches) Targets.AddUnique(Match);
+	}
+	for (const FString& Path : Paths)
+	{
+		if (AActor* ByPath = MCPFindActorByPath(TargetWorld, Path))
+		{
+			Targets.AddUnique(ByPath);
+		}
+		else
+		{
+			Missing.Add(MakeShared<FJsonValueString>(Path));
+		}
+	}
+	for (AActor* Actor : Targets)
+	{
 		TSharedPtr<FJsonObject> S = MakeShared<FJsonObject>();
-		S->SetStringField(TEXT("actorLabel"), Label);
+		S->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
+		S->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 		S->SetStringField(TEXT("class"), Actor->GetClass()->GetName());
 		S->SetObjectField(TEXT("location"), VecToJson(Actor->GetActorLocation()));
 		S->SetObjectField(TEXT("rotation"), RotToJson(Actor->GetActorRotation()));
@@ -2599,10 +3450,12 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddHismcInstances(const TSharedPtr<FJsonO
 {
 	REQUIRE_EDITOR_WORLD(World);
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	FString ComponentName = OptionalString(Params, TEXT("componentName"));
 	UInstancedStaticMeshComponent* ISMC = nullptr;
@@ -2683,6 +3536,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddHismcInstances(const TSharedPtr<FJsonO
 	auto Result = MCPSuccess();
 	MCPSetCreated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ISMC->GetName());
 	Result->SetStringField(TEXT("componentClass"), ISMC->GetClass()->GetName());
 	Result->SetNumberField(TEXT("addedCount"), AddedIndices.Num());
@@ -2690,6 +3544,28 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddHismcInstances(const TSharedPtr<FJsonO
 	Result->SetNumberField(TEXT("totalInstances"), ISMC->GetInstanceCount());
 	Result->SetArrayField(TEXT("instanceIndices"), IndicesJson);
 	Result->SetBoolField(TEXT("worldSpace"), bWorldSpace);
+
+	// remove_instance takes one index per call, so a single inverse exists only
+	// when a single instance was added. Naming it for a multi-instance add
+	// would leave every other instance in place while reporting a rollback.
+	if (AddedIndices.Num() == 1)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetStringField(TEXT("componentName"), ISMC->GetName());
+		Payload->SetNumberField(TEXT("index"), AddedIndices[0]);
+		MCPSetRollback(Result, TEXT("remove_instance"), Payload);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Instances are addressed by index, and an index is only a stable handle while the component's instance list is unchanged. The inverse removes the instance this call appended, so it has to run before anything else adds or removes one on the same component. The instance actions do NOT compose under a reverse-order unwind either: this one inverts by index while remove_instance inverts by appending, so unwinding a mixed sequence restores the instance COUNT but not the numbering, and this index-keyed inverse would then delete a different instance. On a World Partition map the inverse resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded in between."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("%d instances were added and level(remove_instance) removes one index per call, so no single inverse undoes this. instanceIndices names every index added, and removing them highest-first is what unwinds it."),
+			AddedIndices.Num()));
+	}
 	return MCPResult(Result);
 }
 
@@ -2714,9 +3590,11 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetInstanceTransforms(const TSharedPtr<FJ
 {
 	REQUIRE_EDITOR_WORLD(World);
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	const FString ComponentName = OptionalString(Params, TEXT("componentName"));
 	UInstancedStaticMeshComponent* ISMC = ResolveISMC(Actor, ComponentName);
@@ -2739,6 +3617,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::GetInstanceTransforms(const TSharedPtr<FJ
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ISMC->GetName());
 	Result->SetNumberField(TEXT("count"), Count);
 	Result->SetBoolField(TEXT("worldSpace"), bWorldSpace);
@@ -2751,9 +3630,11 @@ TSharedPtr<FJsonValue> FLevelHandlers::UpdateInstanceTransform(const TSharedPtr<
 {
 	REQUIRE_EDITOR_WORLD(World);
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	const FString ComponentName = OptionalString(Params, TEXT("componentName"));
 	UInstancedStaticMeshComponent* ISMC = ResolveISMC(Actor, ComponentName);
@@ -2779,15 +3660,46 @@ TSharedPtr<FJsonValue> FLevelHandlers::UpdateInstanceTransform(const TSharedPtr<
 	if (Params->TryGetObjectField(TEXT("rotation"), Sub) && Sub) ReadRotatorFields(*Sub, Rot);
 	if (Params->TryGetObjectField(TEXT("scale"), Sub) && Sub) ReadVec3Fields(*Sub, Scale);
 
+	// The transform this call is about to overwrite, in the same space the
+	// inverse will be replayed in.
+	const FVector PreviousLoc = Xf.GetLocation();
+	const FRotator PreviousRot = Xf.Rotator();
+	const FVector PreviousScale = Xf.GetScale3D();
+
+	// Both transforms are in the same space, so this says whether the write
+	// moved the instance meaningfully. FTransform::Equals carries a 1e-4
+	// tolerance, so it answers "worth reporting as an update", NOT "no write
+	// happened": the write below runs either way and a sub-tolerance delta is
+	// still a delta on disk. Only the marker keys off this. The rollback does
+	// not, or a real edit would be left unrecoverable.
+	const FTransform NewTransform(Rot, Loc, Scale);
+	const bool bTransformChanged = !Xf.Equals(NewTransform);
+
 	ISMC->Modify();
-	const bool bOk = ISMC->UpdateInstanceTransform(Index, FTransform(Rot, Loc, Scale), bWorldSpace, /*bMarkRenderStateDirty*/ true, /*bTeleport*/ true);
+	const bool bOk = ISMC->UpdateInstanceTransform(Index, NewTransform, bWorldSpace, /*bMarkRenderStateDirty*/ true, /*bTeleport*/ true);
 	if (!bOk) return MCPError(FString::Printf(TEXT("UpdateInstanceTransform failed for index %d"), Index));
 
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	if (bTransformChanged) MCPSetUpdated(Result); else Result->SetBoolField(TEXT("updated"), false);
+	Result->SetBoolField(TEXT("unchanged"), !bTransformChanged);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ISMC->GetName());
 	Result->SetNumberField(TEXT("index"), Index);
+
+	// Emitted unconditionally: UpdateInstanceTransform above already ran.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Payload->SetStringField(TEXT("componentName"), ISMC->GetName());
+	Payload->SetNumberField(TEXT("index"), Index);
+	Payload->SetBoolField(TEXT("worldSpace"), bWorldSpace);
+	Payload->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(PreviousLoc));
+	Payload->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(PreviousRot));
+	Payload->SetObjectField(TEXT("scale"), MCPVec3ToJsonObject(PreviousScale));
+	MCPSetRollback(Result, TEXT("update_instance_transform"), Payload);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Instances are addressed by index, so the inverse has to run before anything else adds or removes an instance on the same component. Note that the instance actions do NOT compose under a reverse-order unwind: add_instances inverts by index while remove_instance inverts by appending, so a sequence mixing them restores the instance COUNT but not the numbering, and an index-keyed inverse replayed after that reaches a different instance. On a World Partition map the inverse also resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded in between."));
 	return MCPResult(Result);
 }
 
@@ -2796,9 +3708,11 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveInstance(const TSharedPtr<FJsonObje
 {
 	REQUIRE_EDITOR_WORLD(World);
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
-	AActor* Actor = FindActorByLabel(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	const FString ComponentName = OptionalString(Params, TEXT("componentName"));
 	UInstancedStaticMeshComponent* ISMC = ResolveISMC(Actor, ComponentName);
@@ -2811,15 +3725,45 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveInstance(const TSharedPtr<FJsonObje
 		return MCPError(FString::Printf(TEXT("index %d out of range (0..%d)"), Index, ISMC->GetInstanceCount() - 1));
 	}
 
+	// Capture the transform before it is dropped. World space, because that is
+	// what add_instances defaults to and what makes the restore independent of
+	// the component's own transform.
+	FTransform RemovedTransform;
+	const bool bHaveTransform = ISMC->GetInstanceTransform(Index, RemovedTransform, /*bWorldSpace*/ true);
+
 	ISMC->Modify();
 	const bool bOk = ISMC->RemoveInstance(Index);
 	ISMC->MarkRenderStateDirty();
 
 	auto Result = MCPSuccess();
 	Result->SetBoolField(TEXT("removed"), bOk);
+	Result->SetBoolField(TEXT("unchanged"), !bOk);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("componentName"), ISMC->GetName());
 	Result->SetNumberField(TEXT("remainingInstances"), ISMC->GetInstanceCount());
+
+	if (bOk && bHaveTransform)
+	{
+		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+		Entry->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(RemovedTransform.GetLocation()));
+		Entry->SetObjectField(TEXT("rotation"), MCPRotatorToJsonObject(RemovedTransform.Rotator()));
+		Entry->SetObjectField(TEXT("scale"), MCPVec3ToJsonObject(RemovedTransform.GetScale3D()));
+		TArray<TSharedPtr<FJsonValue>> Transforms;
+		Transforms.Add(MakeShared<FJsonValueObject>(Entry));
+
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), Actor->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetStringField(TEXT("componentName"), ISMC->GetName());
+		Payload->SetBoolField(TEXT("worldSpace"), true);
+		Payload->SetArrayField(TEXT("transforms"), Transforms);
+		MCPSetRollback(Result, TEXT("add_instances"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("The instance comes back at the same world transform but is appended, so it does not return to index %d. Removing an instance also renumbers the ones after it, and those indices are not restored either. Per-instance custom float data is not captured and does not come back. Because this inverse appends while add_instances and update_instance_transform invert BY INDEX, the instance actions do not compose under a reverse-order unwind: the count comes back but the numbering does not, so an index-keyed inverse replayed afterwards reaches a different instance. On a World Partition map the inverse also resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded in between."),
+			Index));
+	}
 	return MCPResult(Result);
 }
 
@@ -2832,29 +3776,86 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetNaniteSettings(const TSharedPtr<FJsonO
 	REQUIRE_ASSET(UStaticMesh, Mesh, AssetPath);
 
 	const bool bEnabled = OptionalBool(Params, TEXT("enabled"), true);
-	Mesh->Modify();
 	// Use the accessor pair (GetNaniteSettings/SetNaniteSettings) - direct
 	// member access to NaniteSettings is deprecated in 5.7+.
 	FMeshNaniteSettings Settings = Mesh->GetNaniteSettings();
+	const bool bPreviousEnabled = Settings.bEnabled != 0;
+	const int32 PreviousPositionPrecision = Settings.PositionPrecision;
 	Settings.bEnabled = bEnabled;
 	if (Params->HasField(TEXT("positionPrecision")))
 	{
 		Settings.PositionPrecision = OptionalInt(Params, TEXT("positionPrecision"), Settings.PositionPrecision);
 	}
-	Mesh->SetNaniteSettings(Settings);
 
-	// Force a rebuild so the Nanite data is generated immediately rather than
-	// on next cook. Build() is the editor's explicit rebuild entry point.
-	Mesh->Build(/*bSilent*/ true);
-	Mesh->PostEditChange();
-	const bool bSaved = SaveAssetPackage(Mesh);
+	// Decided BEFORE anything is written. Build() regenerates the Nanite data
+	// and SaveAssetPackage rewrites the uasset, so running them and then
+	// reporting unchanged:true would mean a no-op call still rebuilt a mesh
+	// and produced a new file on disk. An idempotency marker that costs a
+	// rebuild is not idempotency.
+	const bool bSettingsChanged =
+		(Settings.bEnabled != 0) != bPreviousEnabled ||
+		Settings.PositionPrecision != PreviousPositionPrecision;
+
+	bool bSaved = false;
+	if (bSettingsChanged)
+	{
+		// Modify() lives INSIDE the branch. It defaults to bAlwaysMarkDirty, so
+		// running it on the no-op path dirtied the package while the response
+		// said unchanged:true and saved:false, leaving the asset dirty with
+		// nothing written and nothing to save.
+		Mesh->Modify();
+		Mesh->SetNaniteSettings(Settings);
+
+		// Force a rebuild so the Nanite data is generated immediately rather
+		// than on next cook. Build() is the editor's explicit rebuild entry point.
+		Mesh->Build(/*bSilent*/ true);
+		Mesh->PostEditChange();
+		bSaved = SaveAssetPackage(Mesh);
+	}
+
+	const bool bNowEnabled = Mesh->GetNaniteSettings().bEnabled != 0;
+	const int32 NowPositionPrecision = Mesh->GetNaniteSettings().PositionPrecision;
 
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	if (bSettingsChanged) MCPSetUpdated(Result); else Result->SetBoolField(TEXT("updated"), false);
+	Result->SetBoolField(TEXT("unchanged"), !bSettingsChanged);
 	Result->SetStringField(TEXT("assetPath"), Mesh->GetPathName());
-	Result->SetBoolField(TEXT("naniteEnabled"), Mesh->GetNaniteSettings().bEnabled != 0);
-	Result->SetNumberField(TEXT("positionPrecision"), Mesh->GetNaniteSettings().PositionPrecision);
+	Result->SetBoolField(TEXT("naniteEnabled"), bNowEnabled);
+	Result->SetNumberField(TEXT("positionPrecision"), NowPositionPrecision);
 	Result->SetBoolField(TEXT("saved"), bSaved);
+	Result->SetBoolField(TEXT("previousNaniteEnabled"), bPreviousEnabled);
+	Result->SetNumberField(TEXT("previousPositionPrecision"), PreviousPositionPrecision);
+	Result->SetBoolField(TEXT("rebuilt"), bSettingsChanged);
+	if (!bSettingsChanged)
+	{
+		// The skip is a real capability change and has to be said out loud.
+		// This action used to call Build() on every invocation, which is the
+		// only way anything in this category forces a static-mesh rebuild:
+		// get_nanite_info only reads. A caller who was relying on that to
+		// regenerate stale data now gets nothing, and would otherwise see only
+		// unchanged:true with no reason.
+		Result->SetStringField(TEXT("note"),
+			TEXT("The Nanite settings already held these values, so nothing was written: no rebuild ran, PostEditChange was not called and the package was neither dirtied nor saved. ")
+			TEXT("That also means stale or missing Nanite data was NOT regenerated. If the mesh was imported or duplicated without a build, or the derived data cache missed, this call did not fix it: ")
+			TEXT("flip enabled and set it back to force the rebuild, or rebuild the mesh from the editor."));
+	}
+
+	// This writes exactly the two fields it names, so replaying it with the
+	// values that were there restores the settings struct. Emitted only when
+	// the settings moved, which here is safe rather than approximate: the
+	// comparison is over an exact bool and an exact int decided before the
+	// write, and when it is false NOTHING was written, so there is genuinely
+	// nothing to undo.
+	if (bSettingsChanged)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("assetPath"), Mesh->GetPathName());
+		Payload->SetBoolField(TEXT("enabled"), bPreviousEnabled);
+		Payload->SetNumberField(TEXT("positionPrecision"), PreviousPositionPrecision);
+		MCPSetRollback(Result, TEXT("set_nanite_settings"), Payload);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The inverse rebuilds the mesh with the previous settings and saves the package again, so the asset returns to its previous Nanite state rather than to its previous file bytes."));
+	}
 	return MCPResult(Result);
 #else
 	return MCPError(TEXT("SetNaniteSettings requires the editor"));
@@ -2884,12 +3885,16 @@ TSharedPtr<FJsonValue> FLevelHandlers::ExportActorFbx(const TSharedPtr<FJsonObje
 {
 	REQUIRE_EDITOR_WORLD(World);
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 	FString OutputPath;
 	if (auto Err = RequireStringAlt(Params, TEXT("outputPath"), TEXT("filePath"), OutputPath)) return Err;
 
-	AActor* Actor = FindActorByLabelNameOrPath(World, ActorLabel);
-	if (!Actor) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	FMCPActorSelector ActorSel;
+	ActorSel.Match = EMCPActorMatch::LabelNameOrPath;
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Actor = MCPResolveActor(World, Params, ActorErr, ActorSel);
+	if (!Actor) return ActorErr;
+	ActorLabel = Actor->GetActorLabel();
 
 	// Resolve the mesh asset from the actor (skeletal first, then static).
 	UObject* MeshAsset = nullptr;
@@ -2965,6 +3970,11 @@ TSharedPtr<FJsonValue> FLevelHandlers::ExportActorFbx(const TSharedPtr<FJsonObje
 	const int64 FbxSize = IFileManager::Get().FileSize(*AbsPath);
 	auto Result = MCPSuccess();
 	MCPSetCreated(Result);
+	// Nothing in the project or the level changed, but two files did, and a
+	// caller that pointed outputPath at an existing FBX has lost it.
+	MCPSetNoRollback(Result,
+		TEXT("The FBX and its .json sidecar were written to the caller's outputPath, overwriting whatever was already there, and any missing directories were created. ")
+		TEXT("Undoing that would need a call that deletes or restores a file on disk outside the content browser, and the bridge has none."));
 	Result->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
 	Result->SetStringField(TEXT("fbx"), AbsPath);
 	Result->SetStringField(TEXT("metadata"), MetaPath);
@@ -2999,25 +4009,56 @@ TSharedPtr<FJsonValue> FLevelHandlers::SpawnSkeletalMeshActor(const TSharedPtr<F
 	if (!Actor) return MCPError(TEXT("Failed to spawn SkeletalMeshActor"));
 	if (!Label.IsEmpty()) Actor->SetActorLabel(Label);
 
+	// #946: per-slot COMPONENT material overrides, reported rather than
+	// applied silently. These write the component's OverrideMaterials, which
+	// is a different thing from the mesh ASSET's own slots: the asset is
+	// untouched here. For an actor that is already placed, or to apply one
+	// material to every slot, use level(set_component_materials).
+	TArray<TSharedPtr<FJsonValue>> MaterialResults;
+	int32 FailedMaterials = 0;
 	USkeletalMeshComponent* Comp = Actor->GetSkeletalMeshComponent();
 	if (Comp)
 	{
 		Comp->SetSkeletalMeshAsset(Mesh);
 
-		// Optional per-slot material overrides.
 		const TArray<TSharedPtr<FJsonValue>>* Mats = nullptr;
 		if (Params->TryGetArrayField(TEXT("materials"), Mats) && Mats)
 		{
+			const int32 SlotCount = Comp->GetNumMaterials();
 			for (int32 i = 0; i < Mats->Num(); ++i)
 			{
 				FString MatPath;
-				if ((*Mats)[i].IsValid() && (*Mats)[i]->TryGetString(MatPath) && !MatPath.IsEmpty())
+				const bool bHasPath =
+					(*Mats)[i].IsValid() && (*Mats)[i]->TryGetString(MatPath) && !MatPath.IsEmpty();
+				if (!bHasPath) continue;
+
+				TSharedPtr<FJsonObject> MatRow = MakeShared<FJsonObject>();
+				MatRow->SetNumberField(TEXT("slotIndex"), i);
+				MatRow->SetStringField(TEXT("materialPath"), MatPath);
+
+				// A slot index past the end, or a path that does not load,
+				// used to be dropped on the floor. That reads as a successful
+				// assignment that never happened.
+				if (i >= SlotCount)
 				{
-					if (UMaterialInterface* Mat = LoadAssetByPath<UMaterialInterface>(MatPath))
-					{
-						Comp->SetMaterial(i, Mat);
-					}
+					MatRow->SetBoolField(TEXT("ok"), false);
+					MatRow->SetStringField(TEXT("error"), FString::Printf(
+						TEXT("slot %d is past the mesh's %d material slots"), i, SlotCount));
+					++FailedMaterials;
 				}
+				else if (UMaterialInterface* Mat = LoadAssetByPath<UMaterialInterface>(MatPath))
+				{
+					Comp->SetMaterial(i, Mat);
+					MatRow->SetBoolField(TEXT("ok"), true);
+					MatRow->SetStringField(TEXT("source"), TEXT("componentOverride"));
+				}
+				else
+				{
+					MatRow->SetBoolField(TEXT("ok"), false);
+					MatRow->SetStringField(TEXT("error"), TEXT("material not found"));
+					++FailedMaterials;
+				}
+				MaterialResults.Add(MakeShared<FJsonValueObject>(MatRow));
 			}
 		}
 
@@ -3051,9 +4092,18 @@ TSharedPtr<FJsonValue> FLevelHandlers::SpawnSkeletalMeshActor(const TSharedPtr<F
 
 	auto Result = MCPSuccess();
 	MCPSetCreated(Result);
+	Result->SetBoolField(TEXT("success"), FailedMaterials == 0);
+	if (FailedMaterials > 0)
+	{
+		Result->SetStringField(TEXT("error"), FString::Printf(
+			TEXT("The actor was spawned but %d material override(s) did not apply; see materials[]."),
+			FailedMaterials));
+	}
 	Result->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
 	Result->SetStringField(TEXT("actorPath"), Actor->GetPathName());
 	Result->SetStringField(TEXT("skeletalMesh"), Mesh->GetPathName());
+	Result->SetNumberField(TEXT("materialSlotCount"), Comp ? Comp->GetNumMaterials() : 0);
+	Result->SetArrayField(TEXT("materials"), MaterialResults);
 	Result->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(Loc));
 	Result->SetObjectField(TEXT("boxExtent"), MCPVec3ToJsonObject(BoxExtent));
 	TSharedPtr<FJsonObject> Rb = MakeShared<FJsonObject>();
@@ -3184,6 +4234,10 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorFolderPath(const TSharedPtr<FJson
 	Result->SetArrayField(TEXT("missingLabels"), MissingLabels);
 	Result->SetStringField(TEXT("note"),
 		TEXT("Folder paths are editor-only organisation. The level is left dirty and unsaved; save it yourself when ready."));
+	Result->SetBoolField(TEXT("unchanged"), Changed == 0);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Undoing this is one move per actor back to that actor's own previous folder, and no action here takes a per-actor folder list. Its only selectors address actors by editor label, which is not unique, so a single restore call could also move a namesake this call never touched. actors[].previousFolderPath carries every value a caller needs to replay it one actor at a time."));
 	return MCPResult(Result);
 }
 
@@ -3191,14 +4245,46 @@ TSharedPtr<FJsonValue> FLevelHandlers::DeleteActors(const TSharedPtr<FJsonObject
 {
 	REQUIRE_EDITOR_WORLD(World);
 
+	// #963: the filter names say what they match, and the two that were
+	// previously reachable only through get_outliner's looser nameFilter are
+	// now first class here. labelPrefix stays a CASE-SENSITIVE PREFIX over the
+	// EDITOR LABEL, which is what it always was; labelContains and nameContains
+	// are the substring forms, over the label and the internal name
+	// respectively. Overloading one parameter to mean both is how a filter that
+	// selects fifteen actors in one action selects none in another.
 	const FString LabelPrefix = OptionalString(Params, TEXT("labelPrefix"));
+	const FString LabelContains = OptionalString(Params, TEXT("labelContains"));
+	const FString NameContains = OptionalString(Params, TEXT("nameContains"));
 	const FString ClassName = OptionalString(Params, TEXT("className"));
 	const FString Tag = OptionalString(Params, TEXT("tag"));
 	const bool bDryRun = OptionalBool(Params, TEXT("dryRun"), false);
 
-	if (LabelPrefix.IsEmpty() && ClassName.IsEmpty() && Tag.IsEmpty())
+	TArray<FString> ClassPathNeedles;
+	const FString ClassPathContains = OptionalString(Params, TEXT("classPathContains"));
+	if (!ClassPathContains.IsEmpty())
 	{
-		return MCPError(TEXT("Provide at least one filter: labelPrefix, className, or tag"));
+		ClassPathNeedles.Add(ClassPathContains);
+	}
+	const TArray<TSharedPtr<FJsonValue>>* ClassPathAny = nullptr;
+	if (Params.IsValid() && Params->TryGetArrayField(TEXT("classPathContainsAny"), ClassPathAny) && ClassPathAny)
+	{
+		for (const TSharedPtr<FJsonValue>& Value : *ClassPathAny)
+		{
+			FString Needle;
+			if (Value.IsValid() && Value->TryGetString(Needle) && !Needle.IsEmpty())
+			{
+				ClassPathNeedles.Add(Needle);
+			}
+		}
+	}
+
+	// #924 added the class-path filters and #963 added the label/name ones. Both
+	// are live, so the guard has to accept either family; requiring only one
+	// family's filters would make the other silently unusable.
+	if (LabelPrefix.IsEmpty() && LabelContains.IsEmpty() && NameContains.IsEmpty() &&
+		ClassName.IsEmpty() && Tag.IsEmpty() && ClassPathNeedles.Num() == 0)
+	{
+		return MCPError(TEXT("Provide at least one filter: labelPrefix (case-sensitive prefix over the editor label), labelContains (case-insensitive substring over the label), nameContains (case-insensitive substring over the internal name), className, tag, classPathContains, or classPathContainsAny"));
 	}
 
 	TArray<AActor*> Matches;
@@ -3207,19 +4293,37 @@ TSharedPtr<FJsonValue> FLevelHandlers::DeleteActors(const TSharedPtr<FJsonObject
 		AActor* A = *It;
 		if (!A) continue;
 		if (!LabelPrefix.IsEmpty() && !A->GetActorLabel().StartsWith(LabelPrefix)) continue;
+		if (!LabelContains.IsEmpty() && !A->GetActorLabel().Contains(LabelContains, ESearchCase::IgnoreCase)) continue;
+		if (!NameContains.IsEmpty() && !A->GetName().Contains(NameContains, ESearchCase::IgnoreCase)) continue;
 		if (!ClassName.IsEmpty())
 		{
 			const FString CName = A->GetClass()->GetName();
 			if (!CName.Contains(ClassName)) continue;
 		}
 		if (!Tag.IsEmpty() && !A->ActorHasTag(FName(*Tag))) continue;
+		if (ClassPathNeedles.Num() > 0)
+		{
+			const FString ClassPath = A->GetClass()->GetPathName();
+			bool bPathMatch = false;
+			for (const FString& Needle : ClassPathNeedles)
+			{
+				if (ClassPath.Contains(Needle, ESearchCase::IgnoreCase))
+				{
+					bPathMatch = true;
+					break;
+				}
+			}
+			if (!bPathMatch) continue;
+		}
 		Matches.Add(A);
 	}
 
 	TArray<TSharedPtr<FJsonValue>> Labels;
+	TArray<TSharedPtr<FJsonValue>> ClassPaths;
 	for (AActor* A : Matches)
 	{
 		Labels.Add(MakeShared<FJsonValueString>(A->GetActorLabel()));
+		ClassPaths.Add(MakeShared<FJsonValueString>(A->GetClass()->GetPathName()));
 	}
 
 	int32 Deleted = 0;
@@ -3245,18 +4349,43 @@ TSharedPtr<FJsonValue> FLevelHandlers::DeleteActors(const TSharedPtr<FJsonObject
 	Result->SetBoolField(TEXT("dryRun"), bDryRun);
 	Result->SetNumberField(TEXT("matched"), Matches.Num());
 	Result->SetNumberField(TEXT("deleted"), Deleted);
+	Result->SetBoolField(TEXT("unchanged"), Deleted == 0);
 	Result->SetArrayField(TEXT("labels"), Labels);
+	Result->SetArrayField(TEXT("classPaths"), ClassPaths);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("This deletes whatever the filters matched, across any number of classes, and nothing here spawns a list of actors of differing classes at captured transforms. The actors' transforms, properties, components and attachments are not captured before the destroy, so no call can put them back. dryRun=true is the preflight; the editor's undo stack is the recovery path."));
+
+	// #963: a destructive action that matched nothing must not answer with a
+	// bare success and a zero. A caller who trusts that concludes there is
+	// nothing to delete and moves on, which is exactly what happened. Two
+	// things can produce a wrong zero here, and the response now names both.
+	if (Matches.IsEmpty())
+	{
+		Result->SetStringField(TEXT("zeroMatchNote"),
+			TEXT("No actor matched. This is a filter result, not a statement that the actors do not exist."));
+		const FString Needle = !LabelPrefix.IsEmpty()
+			? LabelPrefix
+			: (!LabelContains.IsEmpty() ? LabelContains : NameContains);
+		if (const TSharedPtr<FJsonObject> Hint = MCPDescribeZeroActorMatch(World, Needle))
+		{
+			Result->SetObjectField(TEXT("zeroMatchHint"), Hint);
+		}
+		MCPNoteLoadedOnlyEnumeration(World, Result);
+	}
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::AddActorTag(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ActorLabel; if (auto E = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return E;
+	FString ActorLabel; if (auto E = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return E;
 	FString Tag; if (auto E = RequireString(Params, TEXT("tag"), Tag)) return E;
 
-	AActor* A = FindActorByLabel(World, ActorLabel);
-	if (!A) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* A = MCPResolveActor(World, Params, ActorErr);
+	if (!A) return ActorErr;
+	ActorLabel = A->GetActorLabel();
 
 	const FName TagName(*Tag);
 	const bool bAlreadyHad = A->Tags.Contains(TagName);
@@ -3269,21 +4398,35 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddActorTag(const TSharedPtr<FJsonObject>
 	auto Result = MCPSuccess();
 	if (bAlreadyHad) MCPSetExisted(Result); else MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), A->GetPathName());
 	Result->SetStringField(TEXT("tag"), Tag);
 	TArray<TSharedPtr<FJsonValue>> TagsOut;
 	for (const FName& T : A->Tags) TagsOut.Add(MakeShared<FJsonValueString>(T.ToString()));
 	Result->SetArrayField(TEXT("tags"), TagsOut);
+
+	// Only the call that actually added the tag has an inverse. Removing one
+	// the actor already carried would undo something this call did not do.
+	if (!bAlreadyHad)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), A->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetStringField(TEXT("tag"), Tag);
+		MCPSetRollback(Result, TEXT("remove_actor_tag"), Payload);
+	}
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::RemoveActorTag(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ActorLabel; if (auto E = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return E;
+	FString ActorLabel; if (auto E = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return E;
 	FString Tag; if (auto E = RequireString(Params, TEXT("tag"), Tag)) return E;
 
-	AActor* A = FindActorByLabel(World, ActorLabel);
-	if (!A) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* A = MCPResolveActor(World, Params, ActorErr);
+	if (!A) return ActorErr;
+	ActorLabel = A->GetActorLabel();
 
 	const FName TagName(*Tag);
 	const int32 Removed = A->Tags.Remove(TagName);
@@ -3296,24 +4439,43 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveActorTag(const TSharedPtr<FJsonObje
 	auto Result = MCPSuccess();
 	if (Removed == 0) MCPSetExisted(Result); else MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), A->GetPathName());
 	Result->SetStringField(TEXT("tag"), Tag);
 	Result->SetNumberField(TEXT("removed"), Removed);
+
+	if (Removed > 0)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), A->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetStringField(TEXT("tag"), Tag);
+		MCPSetRollback(Result, TEXT("add_actor_tag"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("AActor::Tags is an authored array and add_actor_tag appends, so the tag comes back at the end rather than at the position it held. It also comes back once, which is short if the actor carried the same tag more than once."));
+	}
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::SetActorTags(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ActorLabel; if (auto E = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return E;
+	FString ActorLabel; if (auto E = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return E;
 
-	AActor* A = FindActorByLabel(World, ActorLabel);
-	if (!A) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* A = MCPResolveActor(World, Params, ActorErr);
+	if (!A) return ActorErr;
+	ActorLabel = A->GetActorLabel();
 
 	const TArray<TSharedPtr<FJsonValue>>* TagsArr = nullptr;
 	if (!Params->TryGetArrayField(TEXT("tags"), TagsArr) || !TagsArr)
 	{
 		return MCPError(TEXT("Missing 'tags' array"));
 	}
+
+	// The whole array, as it stands, is what set_actor_tags puts back.
+	TArray<TSharedPtr<FJsonValue>> PreviousTags;
+	for (const FName& T : A->Tags) PreviousTags.Add(MakeShared<FJsonValueString>(T.ToString()));
 
 	A->Modify();
 	A->Tags.Reset();
@@ -3328,28 +4490,77 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorTags(const TSharedPtr<FJsonObject
 	A->MarkPackageDirty();
 
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
-	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
 	TArray<TSharedPtr<FJsonValue>> Out;
 	for (const FName& T : A->Tags) Out.Add(MakeShared<FJsonValueString>(T.ToString()));
+
+	// Order matters here: Tags is an authored array, so a reordering is a real
+	// change even when the set is identical.
+	bool bTagsChanged = Out.Num() != PreviousTags.Num();
+	if (!bTagsChanged)
+	{
+		for (int32 i = 0; i < Out.Num(); ++i)
+		{
+			if (Out[i]->AsString() != PreviousTags[i]->AsString()) { bTagsChanged = true; break; }
+		}
+	}
+	if (bTagsChanged) MCPSetUpdated(Result); else Result->SetBoolField(TEXT("updated"), false);
+	Result->SetBoolField(TEXT("unchanged"), !bTagsChanged);
+	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), A->GetPathName());
 	Result->SetArrayField(TEXT("tags"), Out);
+	Result->SetArrayField(TEXT("previousTags"), PreviousTags);
+
+	// This action replaces the array wholesale, so replaying it with the array
+	// that was there restores it, order included.
+	if (bTagsChanged)
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("actorPath"), A->GetPathName());
+		Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+		Payload->SetArrayField(TEXT("tags"), PreviousTags);
+		MCPSetRollback(Result, TEXT("set_actor_tags"), Payload);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("On a World Partition map the inverse resolves the actor by path against loaded actors only, so it fails if the actor's cell unloaded between this call and the replay."));
+	}
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FLevelHandlers::ListActorTags(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ActorLabel; if (auto E = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return E;
+	FString ActorLabel; if (auto E = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return E;
 
-	AActor* A = FindActorByLabel(World, ActorLabel);
-	if (!A) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* A = MCPResolveActor(World, Params, ActorErr);
+	if (!A) return ActorErr;
+	ActorLabel = A->GetActorLabel();
+
+	// T3: paged. Tag lists are usually short, but a data-driven actor can carry
+	// hundreds, and the category pages uniformly rather than making the caller
+	// remember which list actions accept a cursor.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params,
+			FString::Printf(TEXT("list_actor_tags|actor=%s"), *A->GetPathName()),
+			/*DefaultLimit*/ 200, /*MaxLimit*/ 5000, Page))
+	{
+		return Err;
+	}
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
-	TArray<TSharedPtr<FJsonValue>> Out;
-	for (const FName& T : A->Tags) Out.Add(MakeShared<FJsonValueString>(T.ToString()));
-	Result->SetArrayField(TEXT("tags"), Out);
-	Result->SetNumberField(TEXT("count"), Out.Num());
+	Result->SetStringField(TEXT("actorPath"), A->GetPathName());
+	// Deliberately NOT sorted: AActor::Tags is an authored array and its order
+	// is what the caller sees in the details panel. The tag itself is the
+	// anchor, which is why the emitted order can stay as authored.
+	TArray<MCPPagination::FPageRow> Rows;
+	Rows.Reserve(A->Tags.Num());
+	for (const FName& T : A->Tags)
+	{
+		const FString Tag = T.ToString();
+		Rows.Add({ Tag, MakeShared<FJsonValueString>(Tag) });
+	}
+	MCPPagination::EmitPage(Page, Rows, TEXT("tags"), Result);
 	return MCPResult(Result);
 }
 
@@ -3357,13 +4568,21 @@ TSharedPtr<FJsonValue> FLevelHandlers::ListActorTags(const TSharedPtr<FJsonObjec
 TSharedPtr<FJsonValue> FLevelHandlers::AttachActor(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ChildLabel; if (auto E = RequireString(Params, TEXT("childLabel"), ChildLabel)) return E;
-	FString ParentLabel; if (auto E = RequireString(Params, TEXT("parentLabel"), ParentLabel)) return E;
+	FString ChildLabel; if (auto E = RequireStringAlt(Params, TEXT("childLabel"), TEXT("childPath"), ChildLabel)) return E;
+	FString ParentLabel; if (auto E = RequireStringAlt(Params, TEXT("parentLabel"), TEXT("parentPath"), ParentLabel)) return E;
 
-	AActor* Child = FindActorByLabel(World, ChildLabel);
-	AActor* Parent = FindActorByLabel(World, ParentLabel);
-	if (!Child) return MCPError(FString::Printf(TEXT("Child actor not found: %s"), *ChildLabel));
-	if (!Parent) return MCPError(FString::Printf(TEXT("Parent actor not found: %s"), *ParentLabel));
+	// #983: both ends of an attachment take a path. Attaching to whichever
+	// namesake the iterator reached first is how a prop ends up parented to a
+	// building at the other end of the map.
+	FMCPActorSelector ChildSel; ChildSel.LabelKey = TEXT("childLabel"); ChildSel.PathKey = TEXT("childPath");
+	FMCPActorSelector ParentSel; ParentSel.LabelKey = TEXT("parentLabel"); ParentSel.PathKey = TEXT("parentPath");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Child = MCPResolveActor(World, Params, ActorErr, ChildSel);
+	if (!Child) return ActorErr;
+	AActor* Parent = MCPResolveActor(World, Params, ActorErr, ParentSel);
+	if (!Parent) return ActorErr;
+	ChildLabel = Child->GetActorLabel();
+	ParentLabel = Parent->GetActorLabel();
 
 	const FString RuleStr = OptionalString(Params, TEXT("attachRule"), TEXT("KeepWorld")).ToLower();
 	EAttachmentRule Loc = EAttachmentRule::KeepWorld;
@@ -3380,10 +4599,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::AttachActor(const TSharedPtr<FJsonObject>
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("childLabel"), ChildLabel);
 	Result->SetStringField(TEXT("parentLabel"), ParentLabel);
+	Result->SetStringField(TEXT("childPath"), Child->GetPathName());
+	Result->SetStringField(TEXT("parentPath"), Parent->GetPathName());
 	Result->SetBoolField(TEXT("attached"), bOk);
 
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("childLabel"), ChildLabel);
+	Payload->SetStringField(TEXT("childPath"), Child->GetPathName());
 	MCPSetRollback(Result, TEXT("detach_actor"), Payload);
 	return MCPResult(Result);
 }
@@ -3391,19 +4613,59 @@ TSharedPtr<FJsonValue> FLevelHandlers::AttachActor(const TSharedPtr<FJsonObject>
 TSharedPtr<FJsonValue> FLevelHandlers::DetachActor(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ChildLabel; if (auto E = RequireString(Params, TEXT("childLabel"), ChildLabel)) return E;
+	FString ChildLabel; if (auto E = RequireStringAlt(Params, TEXT("childLabel"), TEXT("childPath"), ChildLabel)) return E;
 
-	AActor* Child = FindActorByLabel(World, ChildLabel);
-	if (!Child) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ChildLabel));
+	FMCPActorSelector ChildSel; ChildSel.LabelKey = TEXT("childLabel"); ChildSel.PathKey = TEXT("childPath");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Child = MCPResolveActor(World, Params, ActorErr, ChildSel);
+	if (!Child) return ActorErr;
+	ChildLabel = Child->GetActorLabel();
+
+	// The parent this call is about to drop, by path, plus the socket it was
+	// attached to. Both are needed to name the attach that undoes it.
+	AActor* PreviousParent = Child->GetAttachParentActor();
+	const FString PreviousParentPath = PreviousParent ? PreviousParent->GetPathName() : FString();
+	const FString PreviousParentLabel = PreviousParent ? PreviousParent->GetActorLabel() : FString();
+	FString PreviousSocketName;
+	if (PreviousParent && Child->GetRootComponent())
+	{
+		const FName Socket = Child->GetRootComponent()->GetAttachSocketName();
+		if (Socket != NAME_None) PreviousSocketName = Socket.ToString();
+	}
+	const bool bWasAttached = PreviousParent != nullptr;
 
 	Child->Modify();
 	Child->DetachFromActor(FDetachmentTransformRules(EDetachmentRule::KeepWorld, true));
 	Child->MarkPackageDirty();
 
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	if (bWasAttached) MCPSetUpdated(Result); else MCPSetExisted(Result);
+	// Present in both branches: MCPSetExisted does not write `updated`, and
+	// this handler emitted it unconditionally before, so a consumer branching
+	// on it must not start reading undefined.
+	Result->SetBoolField(TEXT("updated"), bWasAttached);
+	Result->SetBoolField(TEXT("unchanged"), !bWasAttached);
 	Result->SetStringField(TEXT("childLabel"), ChildLabel);
+	Result->SetStringField(TEXT("childPath"), Child->GetPathName());
 	Result->SetBoolField(TEXT("detached"), true);
+	Result->SetBoolField(TEXT("alreadyDetached"), !bWasAttached);
+	Result->SetStringField(TEXT("previousParentLabel"), PreviousParentLabel);
+	Result->SetStringField(TEXT("previousParentPath"), PreviousParentPath);
+
+	if (bWasAttached)
+	{
+		// Detach kept the world transform, and attaching back with KeepWorld
+		// keeps it too, so the relative transform is recomputed to the same
+		// place it held before.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("childPath"), Child->GetPathName());
+		Payload->SetStringField(TEXT("childLabel"), ChildLabel);
+		Payload->SetStringField(TEXT("parentPath"), PreviousParentPath);
+		Payload->SetStringField(TEXT("parentLabel"), PreviousParentLabel);
+		Payload->SetStringField(TEXT("attachRule"), TEXT("KeepWorld"));
+		if (!PreviousSocketName.IsEmpty()) Payload->SetStringField(TEXT("socketName"), PreviousSocketName);
+		MCPSetRollback(Result, TEXT("attach_actor"), Payload);
+	}
 	return MCPResult(Result);
 }
 
@@ -3413,13 +4675,21 @@ TSharedPtr<FJsonValue> FLevelHandlers::DetachActor(const TSharedPtr<FJsonObject>
 TSharedPtr<FJsonValue> FLevelHandlers::AttachComponent(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ChildLabel; if (auto E = RequireString(Params, TEXT("childLabel"), ChildLabel)) return E;
-	FString ParentLabel; if (auto E = RequireString(Params, TEXT("parentLabel"), ParentLabel)) return E;
+	FString ChildLabel; if (auto E = RequireStringAlt(Params, TEXT("childLabel"), TEXT("childPath"), ChildLabel)) return E;
+	FString ParentLabel; if (auto E = RequireStringAlt(Params, TEXT("parentLabel"), TEXT("parentPath"), ParentLabel)) return E;
 
-	AActor* Child = FindActorByLabel(World, ChildLabel);
-	AActor* Parent = FindActorByLabel(World, ParentLabel);
-	if (!Child) return MCPError(FString::Printf(TEXT("Child actor not found: %s"), *ChildLabel));
-	if (!Parent) return MCPError(FString::Printf(TEXT("Parent actor not found: %s"), *ParentLabel));
+	// #983: both ends of an attachment take a path. Attaching to whichever
+	// namesake the iterator reached first is how a prop ends up parented to a
+	// building at the other end of the map.
+	FMCPActorSelector ChildSel; ChildSel.LabelKey = TEXT("childLabel"); ChildSel.PathKey = TEXT("childPath");
+	FMCPActorSelector ParentSel; ParentSel.LabelKey = TEXT("parentLabel"); ParentSel.PathKey = TEXT("parentPath");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Child = MCPResolveActor(World, Params, ActorErr, ChildSel);
+	if (!Child) return ActorErr;
+	AActor* Parent = MCPResolveActor(World, Params, ActorErr, ParentSel);
+	if (!Parent) return ActorErr;
+	ChildLabel = Child->GetActorLabel();
+	ParentLabel = Parent->GetActorLabel();
 
 	const FString ChildComponentSelector = OptionalString(Params, TEXT("childComponentName"));
 	const FString ParentComponentSelector = OptionalString(Params, TEXT("parentComponentName"));
@@ -3645,10 +4915,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::AttachComponent(const TSharedPtr<FJsonObj
 TSharedPtr<FJsonValue> FLevelHandlers::DetachComponent(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ChildLabel; if (auto E = RequireString(Params, TEXT("childLabel"), ChildLabel)) return E;
+	FString ChildLabel; if (auto E = RequireStringAlt(Params, TEXT("childLabel"), TEXT("childPath"), ChildLabel)) return E;
 
-	AActor* Child = FindActorByLabel(World, ChildLabel);
-	if (!Child) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ChildLabel));
+	FMCPActorSelector ChildSel; ChildSel.LabelKey = TEXT("childLabel"); ChildSel.PathKey = TEXT("childPath");
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* Child = MCPResolveActor(World, Params, ActorErr, ChildSel);
+	if (!Child) return ActorErr;
+	ChildLabel = Child->GetActorLabel();
 
 	const FString ChildComponentSelector = OptionalString(Params, TEXT("childComponentName"));
 	UActorComponent* ResolvedChildComponent = ChildComponentSelector.IsEmpty()
@@ -3701,6 +4974,23 @@ TSharedPtr<FJsonValue> FLevelHandlers::DetachComponent(const TSharedPtr<FJsonObj
 	Result->SetBoolField(TEXT("detached"), true);
 	Result->SetBoolField(TEXT("alreadyDetached"), !bWasAttached);
 	Result->SetBoolField(TEXT("detachmentChanged"), bWasAttached);
+
+	if (bWasAttached && PreviousParentActor)
+	{
+		// attach_component names both ends by path and re-resolves the two
+		// components by name, which is exactly what was recorded above. The
+		// detach kept the world transform and KeepWorld puts it back.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("childPath"), Child->GetPathName());
+		Payload->SetStringField(TEXT("childLabel"), Child->GetActorLabel());
+		Payload->SetStringField(TEXT("childComponentName"), ChildComponent->GetName());
+		Payload->SetStringField(TEXT("parentPath"), PreviousParentActor->GetPathName());
+		Payload->SetStringField(TEXT("parentLabel"), PreviousParentLabel);
+		Payload->SetStringField(TEXT("parentComponentName"), PreviousParentName);
+		Payload->SetStringField(TEXT("attachRule"), TEXT("KeepWorld"));
+		if (!PreviousSocketName.IsEmpty()) Payload->SetStringField(TEXT("socketName"), PreviousSocketName);
+		MCPSetRollback(Result, TEXT("attach_component"), Payload);
+	}
 	return MCPResult(Result);
 }
 
@@ -3708,11 +4998,13 @@ TSharedPtr<FJsonValue> FLevelHandlers::DetachComponent(const TSharedPtr<FJsonObj
 TSharedPtr<FJsonValue> FLevelHandlers::SetActorMobility(const TSharedPtr<FJsonObject>& Params)
 {
 	REQUIRE_EDITOR_WORLD(World);
-	FString ActorLabel; if (auto E = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return E;
+	FString ActorLabel; if (auto E = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return E;
 	FString MobilityStr; if (auto E = RequireString(Params, TEXT("mobility"), MobilityStr)) return E;
 
-	AActor* A = FindActorByLabel(World, ActorLabel);
-	if (!A) return MCPError(FString::Printf(TEXT("Actor not found: %s"), *ActorLabel));
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* A = MCPResolveActor(World, Params, ActorErr);
+	if (!A) return ActorErr;
+	ActorLabel = A->GetActorLabel();
 	USceneComponent* Root = A->GetRootComponent();
 	if (!Root) return MCPError(FString::Printf(TEXT("Actor '%s' has no root component"), *ActorLabel));
 
@@ -3731,12 +5023,14 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetActorMobility(const TSharedPtr<FJsonOb
 	auto Result = MCPSuccess();
 	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), A->GetPathName());
 	Result->SetStringField(TEXT("mobility"), MobilityStr);
 
 	const TCHAR* PrevStr = Prev == EComponentMobility::Movable ? TEXT("movable")
 		: Prev == EComponentMobility::Stationary ? TEXT("stationary") : TEXT("static");
 	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 	Payload->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Payload->SetStringField(TEXT("actorPath"), A->GetPathName());
 	Payload->SetStringField(TEXT("mobility"), PrevStr);
 	MCPSetRollback(Result, TEXT("set_actor_mobility"), Payload);
 	return MCPResult(Result);
@@ -3772,6 +5066,34 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetCurrentEditLevel(const TSharedPtr<FJso
 	ULevelEditorSubsystem* LES = GEditor ? GEditor->GetEditorSubsystem<ULevelEditorSubsystem>() : nullptr;
 	if (!LES) return MCPError(TEXT("LevelEditorSubsystem not available"));
 
+	// The level that was current. Held as a POINTER as well as a name: two
+	// sub-levels can share a name, so comparing names afterwards would report
+	// a real switch between namesakes as "nothing happened".
+	ULevel* PreviousLevel = World->GetCurrentLevel();
+	FString PreviousLevelName;
+	FString PreviousLevelPath;
+	if (PreviousLevel)
+	{
+		PreviousLevelName = PreviousLevel->GetOuter()->GetName();
+		PreviousLevelPath = PreviousLevel->GetOuter()->GetPathName();
+	}
+
+	// SetCurrentLevelByName is first-match-wins on a duplicated name, and the
+	// payload can carry nothing but that name, so count the namesakes now and
+	// let the response say whether the inverse is exact or a coin flip.
+	int32 PreviousNameMatches = 0;
+	if (!PreviousLevelName.IsEmpty())
+	{
+		for (ULevel* Candidate : World->GetLevels())
+		{
+			if (Candidate && Candidate->GetOuter() &&
+				Candidate->GetOuter()->GetName() == PreviousLevelName)
+			{
+				++PreviousNameMatches;
+			}
+		}
+	}
+
 	const bool bOk = LES->SetCurrentLevelByName(FName(*LevelName));
 	if (!bOk)
 	{
@@ -3780,11 +5102,33 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetCurrentEditLevel(const TSharedPtr<FJso
 
 	ULevel* Cur = World->GetCurrentLevel();
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	const FString NewLevelName = Cur ? Cur->GetOuter()->GetName() : FString();
+	const bool bLevelChanged = Cur != PreviousLevel;
+	if (bLevelChanged) MCPSetUpdated(Result); else MCPSetExisted(Result);
+	// Present in both branches: MCPSetExisted does not write `updated`, and a
+	// consumer branching on it must not read undefined.
+	Result->SetBoolField(TEXT("updated"), bLevelChanged);
+	Result->SetBoolField(TEXT("unchanged"), !bLevelChanged);
 	if (Cur)
 	{
-		Result->SetStringField(TEXT("levelName"), Cur->GetOuter()->GetName());
+		Result->SetStringField(TEXT("levelName"), NewLevelName);
 		Result->SetStringField(TEXT("levelPath"), Cur->GetOuter()->GetPathName());
+	}
+	Result->SetStringField(TEXT("previousLevelName"), PreviousLevelName);
+	Result->SetStringField(TEXT("previousLevelPath"), PreviousLevelPath);
+
+	if (bLevelChanged && !PreviousLevelName.IsEmpty())
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("levelName"), PreviousLevelName);
+		MCPSetRollback(Result, TEXT("set_current_edit_level"), Payload);
+		if (PreviousNameMatches > 1)
+		{
+			Result->SetBoolField(TEXT("rollbackLossy"), true);
+			Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+				TEXT("%d loaded sub-levels answer to the name '%s', and SetCurrentLevelByName takes the first one it reaches. This action's only parameter is that name, so the inverse can set the current level to a DIFFERENT sub-level of the same name, and everything spawned afterwards would land in the wrong package. previousLevelPath names the one this call left; check the current level against it after replaying."),
+				PreviousNameMatches, *PreviousLevelName));
+		}
 	}
 	return MCPResult(Result);
 }
@@ -3872,6 +5216,12 @@ TSharedPtr<FJsonValue> FLevelHandlers::AddStreamingSublevel(const TSharedPtr<FJs
 	MCPSetCreated(Result);
 	Result->SetStringField(TEXT("levelPath"), LevelPath);
 	Result->SetStringField(TEXT("levelName"), FPaths::GetBaseFilename(LevelPath));
+
+	// remove_streaming_sublevel resolves by package name, which is what
+	// AddLevelToWorld recorded on the streaming level it returned.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("levelName"), SL->GetWorldAssetPackageName());
+	MCPSetRollback(Result, TEXT("remove_streaming_sublevel"), Payload);
 	return MCPResult(Result);
 }
 
@@ -3883,7 +5233,37 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveStreamingSublevel(const TSharedPtr<
 	if (Name.IsEmpty()) return MCPError(TEXT("Missing levelName (or levelPath)"));
 
 	ULevelStreaming* SL = FindStreamingByName(World, Name);
-	if (!SL) return MCPError(FString::Printf(TEXT("Streaming sub-level not found: %s"), *Name));
+	if (!SL)
+	{
+		// Idempotent: a sub-level that is not in the world is the state this
+		// call asks for, so a replayed rollback is a no-op rather than a fail.
+		//
+		// #963's rule applies though: a destructive action that matched nothing
+		// must not answer with a bare success. A typo and a completed removal
+		// produce the same alreadyRemoved=true, so the response names what IS
+		// in the world and says which of the two this might be.
+		auto Noop = MCPSuccess();
+		Noop->SetStringField(TEXT("levelName"), Name);
+		Noop->SetBoolField(TEXT("removed"), false);
+		Noop->SetBoolField(TEXT("alreadyRemoved"), true);
+		Noop->SetStringField(TEXT("zeroMatchNote"),
+			TEXT("No streaming sub-level answers to that name. This is idempotent, not a statement that it was ever there: an already-removed sub-level and a misspelt name look identical here. Compare against candidates[] before concluding the removal happened."));
+		TArray<TSharedPtr<FJsonValue>> Candidates;
+		for (ULevelStreaming* Other : World->GetStreamingLevels())
+		{
+			if (!Other) continue;
+			Candidates.Add(MakeShared<FJsonValueString>(Other->GetWorldAssetPackageName()));
+		}
+		Noop->SetArrayField(TEXT("candidates"), Candidates);
+		return MCPResult(Noop);
+	}
+
+	// Everything add_streaming_sublevel can put back, read before the removal.
+	const FString PackageName = SL->GetWorldAssetPackageName();
+	const bool bWasLoaded = SL->ShouldBeLoaded();
+	const bool bWasVisible = SL->GetShouldBeVisibleFlag();
+	const FVector PreviousLocation = SL->LevelTransform.GetLocation();
+	const bool bWasAlwaysLoaded = SL->GetClass()->GetName().Contains(TEXT("AlwaysLoaded"));
 
 	ULevel* Loaded = SL->GetLoadedLevel();
 	if (Loaded)
@@ -3893,8 +5273,26 @@ TSharedPtr<FJsonValue> FLevelHandlers::RemoveStreamingSublevel(const TSharedPtr<
 	World->RemoveStreamingLevels({ SL });
 
 	auto Result = MCPSuccess();
+	MCPSetUpdated(Result);
 	Result->SetStringField(TEXT("levelName"), Name);
+	Result->SetStringField(TEXT("packageName"), PackageName);
 	Result->SetBoolField(TEXT("removed"), true);
+	Result->SetBoolField(TEXT("alreadyRemoved"), false);
+
+	if (!PackageName.IsEmpty())
+	{
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("levelPath"), PackageName);
+		Payload->SetStringField(TEXT("streamingClass"),
+			bWasAlwaysLoaded ? TEXT("LevelStreamingAlwaysLoaded") : TEXT("LevelStreamingDynamic"));
+		Payload->SetBoolField(TEXT("initiallyLoaded"), bWasLoaded);
+		Payload->SetBoolField(TEXT("initiallyVisible"), bWasVisible);
+		Payload->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(PreviousLocation));
+		MCPSetRollback(Result, TEXT("add_streaming_sublevel"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The biggest loss first: removing a sub-level discards the loaded ULevel, and adding it back LOADS IT FROM DISK, so every unsaved edit to every actor inside it is gone and does not come back. Beyond that, the sub-level returns with its package, its loaded and visible flags and its transform location, but add_streaming_sublevel only builds a LevelStreamingDynamic or a LevelStreamingAlwaysLoaded, so any other streaming class becomes the nearest of those two, and the streaming level's remaining properties, the transform rotation and its position in the world's streaming list are not restored."));
+	}
 	return MCPResult(Result);
 }
 
@@ -3907,6 +5305,18 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetStreamingSublevelProperties(const TSha
 
 	ULevelStreaming* SL = FindStreamingByName(World, Name);
 	if (!SL) return MCPError(FString::Printf(TEXT("Streaming sub-level not found: %s"), *Name));
+
+	// Every field this action can write, as it stands, so the inverse is this
+	// same call with the values that were there.
+	const bool bPreviousLoaded = SL->ShouldBeLoaded();
+	const bool bPreviousVisible = SL->GetShouldBeVisibleFlag();
+	const FVector PreviousLocation = SL->LevelTransform.GetLocation();
+	// Read the field the write actually drives. UEditorLevelUtils::SetLevelVisibility
+	// sets ULevelStreaming::bShouldBeVisibleInEditor; ULevel::bIsVisible is the
+	// transient "is it associated with the world right now" state, which is a
+	// different question and can disagree mid-transition. Restoring from the
+	// wrong one would put back a value this call never changed.
+	const bool bPreviousEditorVisible = SL->GetShouldBeVisibleInEditor();
 
 	bool bChanged = false;
 	if (Params->HasField(TEXT("initiallyLoaded"))) { SL->SetShouldBeLoaded(OptionalBool(Params, TEXT("initiallyLoaded"), true)); bChanged = true; }
@@ -3926,6 +5336,7 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetStreamingSublevelProperties(const TSha
 	}
 
 	bool bEditorVisibleSet = false;
+	bool bEditorVisibleSkipped = false;
 	const bool bEditorVisible = OptionalBool(Params, TEXT("editorVisible"), true);
 	if (Params->HasField(TEXT("editorVisible")))
 	{
@@ -3933,8 +5344,15 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetStreamingSublevelProperties(const TSha
 		if (Loaded)
 		{
 			UEditorLevelUtils::SetLevelVisibility(Loaded, bEditorVisible, false);
+			bEditorVisibleSet = true;
 		}
-		bEditorVisibleSet = true;
+		else
+		{
+			// The sub-level is not loaded, so there is nothing to show or hide
+			// and no write happened. Flagging it as set anyway made the
+			// response claim a write and emit a rollback record for it.
+			bEditorVisibleSkipped = true;
+		}
 	}
 
 	auto Result = MCPSuccess();
@@ -3943,6 +5361,31 @@ TSharedPtr<FJsonValue> FLevelHandlers::SetStreamingSublevelProperties(const TSha
 	Result->SetBoolField(TEXT("initiallyLoaded"), SL->ShouldBeLoaded());
 	Result->SetBoolField(TEXT("initiallyVisible"), SL->GetShouldBeVisibleFlag());
 	if (bEditorVisibleSet) Result->SetBoolField(TEXT("editorVisible"), bEditorVisible);
+	if (bEditorVisibleSkipped)
+	{
+		Result->SetStringField(TEXT("editorVisibleNote"),
+			TEXT("editorVisible was passed but the sub-level is not loaded, so there was nothing to show or hide and no write was made. Load it first if you meant to change its editor visibility."));
+	}
+
+	if (bChanged || bEditorVisibleSet)
+	{
+		// Restate only the fields this call actually wrote. Passing the others
+		// would write values the caller never asked to change.
+		//
+		// Addressed by the resolved PACKAGE NAME, never by the caller's token.
+		// FindStreamingByName also matches on the base filename, and
+		// /Game/A/Sub and /Game/B/Sub both answer to "Sub", so replaying the
+		// token could write this sub-level's old flags onto a different one.
+		// The package name is the tier that resolver checks first and the only
+		// one that is unique.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("levelName"), SL->GetWorldAssetPackageName());
+		if (Params->HasField(TEXT("initiallyLoaded"))) Payload->SetBoolField(TEXT("initiallyLoaded"), bPreviousLoaded);
+		if (Params->HasField(TEXT("initiallyVisible"))) Payload->SetBoolField(TEXT("initiallyVisible"), bPreviousVisible);
+		if (Params->HasField(TEXT("location"))) Payload->SetObjectField(TEXT("location"), MCPVec3ToJsonObject(PreviousLocation));
+		if (bEditorVisibleSet) Payload->SetBoolField(TEXT("editorVisible"), bPreviousEditorVisible);
+		MCPSetRollback(Result, TEXT("set_streaming_sublevel_properties"), Payload);
+	}
 	return MCPResult(Result);
 }
 
@@ -4002,6 +5445,9 @@ TSharedPtr<FJsonValue> FLevelHandlers::SpawnGrid(const TSharedPtr<FJsonObject>& 
 	MCPSetCreated(Result);
 	Result->SetNumberField(TEXT("count"), Spawned.Num());
 	Result->SetArrayField(TEXT("labels"), Spawned);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Undoing this means deleting the actors it spawned, and level(delete_actor) takes one actor path per call while level(delete_actors) takes filters rather than a path list. A single delete_actors on the shared labelPrefix would also delete any pre-existing actor whose label starts with it, so no inverse is named. labels[] is the list to delete one at a time."));
 	return MCPResult(Result);
 }
 
@@ -4021,7 +5467,22 @@ TSharedPtr<FJsonValue> FLevelHandlers::BatchTranslate(const TSharedPtr<FJsonObje
 		{
 			FString S; if (V.IsValid() && V->TryGetString(S))
 			{
-				if (AActor* A = FindActorByLabel(World, S)) Targets.Add(A);
+				// #983: a batch is the plural case, so a label naming several
+				// actors moves all of them rather than one at random.
+				TArray<AActor*> Matches;
+				MCPCollectActorsByToken(World, S, EMCPActorMatch::Label, Matches);
+				for (AActor* Match : Matches) Targets.Add(Match);
+			}
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* PathArr = nullptr;
+	if (Params->TryGetArrayField(TEXT("actorPaths"), PathArr) && PathArr)
+	{
+		for (const auto& V : *PathArr)
+		{
+			FString S; if (V.IsValid() && V->TryGetString(S))
+			{
+				if (AActor* A = MCPFindActorByPath(World, S)) Targets.Add(A);
 			}
 		}
 	}
@@ -4033,18 +5494,46 @@ TSharedPtr<FJsonValue> FLevelHandlers::BatchTranslate(const TSharedPtr<FJsonObje
 			if (It->ActorHasTag(TagName)) Targets.Add(*It);
 		}
 	}
-	if (Targets.Num() == 0) return MCPError(TEXT("Provide actorLabels[] or tag matching at least one actor"));
+	if (Targets.Num() == 0) return MCPError(TEXT("Provide actorLabels[], actorPaths[] or tag matching at least one actor"));
 
+	// Resolve the selector to paths as the move happens. The inverse names the
+	// same actors by path rather than replaying a label or tag selector that
+	// may match a different set by the time it runs.
+	TArray<TSharedPtr<FJsonValue>> TargetPaths;
 	for (AActor* A : Targets)
 	{
 		A->Modify();
 		A->SetActorLocation(A->GetActorLocation() + Offset);
 		A->MarkPackageDirty();
+		TargetPaths.Add(MakeShared<FJsonValueString>(A->GetPathName()));
 	}
 
+	// A zero offset moved nothing, however many actors it walked. Reporting
+	// updated and handing back an inverse that translates by -0 would be two
+	// falsehoods about the same no-op.
+	const bool bOffsetMoves = !Offset.IsNearlyZero();
+
 	auto Result = MCPSuccess();
-	MCPSetUpdated(Result);
+	if (bOffsetMoves) MCPSetUpdated(Result); else Result->SetBoolField(TEXT("updated"), false);
+	Result->SetBoolField(TEXT("unchanged"), !bOffsetMoves);
 	Result->SetNumberField(TEXT("count"), Targets.Num());
+	Result->SetArrayField(TEXT("actorPaths"), TargetPaths);
+
+	// A translation by an offset inverts to a translation by its negation, on
+	// exactly the actors that moved.
+	if (bOffsetMoves)
+	{
+		TSharedPtr<FJsonObject> InverseOffset = MakeShared<FJsonObject>();
+		InverseOffset->SetNumberField(TEXT("x"), -Offset.X);
+		InverseOffset->SetNumberField(TEXT("y"), -Offset.Y);
+		InverseOffset->SetNumberField(TEXT("z"), -Offset.Z);
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetArrayField(TEXT("actorPaths"), TargetPaths);
+		Payload->SetObjectField(TEXT("offset"), InverseOffset);
+		MCPSetRollback(Result, TEXT("batch_translate"), Payload);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("On a World Partition map the inverse resolves each actor by path against loaded actors only, so any actor whose cell unloaded between this call and the replay is silently not moved back: the count in the response is what was moved, not what the inverse will reach."));
+	}
 	return MCPResult(Result);
 }
 
@@ -4154,6 +5643,9 @@ TSharedPtr<FJsonValue> FLevelHandlers::PlaceActorsBatch(const TSharedPtr<FJsonOb
 	Result->SetNumberField(TEXT("failedSpawn"), FailedSpawn);
 	Result->SetArrayField(TEXT("labels"), Labels);
 	if (Errors.Num() > 0) Result->SetArrayField(TEXT("errors"), Errors);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Undoing this means deleting the actors it spawned, and level(delete_actor) takes one actor path per call while level(delete_actors) takes filters rather than a path list. Deleting by the labels these actors carry would reach any namesake as well, so no inverse is named. labels[] is the list to delete one at a time."));
 	return MCPResult(Result);
 }
 

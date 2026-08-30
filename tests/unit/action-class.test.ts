@@ -50,8 +50,10 @@ describe("action classification", () => {
   it("never contradicts the locking classifier", () => {
     // The two answer different questions, but they cannot disagree about
     // whether something writes. The only exceptions are the session-registry
-    // actions, which address the server rather than any editor.
-    const REGISTRY_ACTIONS = new Set(["project.add_editor"]);
+    // actions, which address the server rather than any editor, and
+    // level.bulk_line_trace, whose `bulk` prefix locking treats as a write
+    // even though the batch only observes collision.
+    const REGISTRY_ACTIONS = new Set(["project.add_editor", "level.bulk_line_trace"]);
     const contradictions = nativeActions()
       .map((a) => ({ ...a, key: `${a.tool}.${a.action}` }))
       .filter((a) => !REGISTRY_ACTIONS.has(a.key))
@@ -73,7 +75,7 @@ describe("action classification", () => {
   });
 
   it("treats an arbitrary payload as unknown, and gates it like a mutation", () => {
-    for (const key of ["epic.call_tool", "editor.invoke_object_function"]) {
+    for (const key of ["epic.call_tool", "editor.invoke_object_function", "animation.analyze_animation"]) {
       const cls = classifyTaskClass(key);
       expect(cls.class, key).toBe("unknown");
       expect(requiresExplicitEditor(cls.class)).toBe(true);
@@ -83,10 +85,17 @@ describe("action classification", () => {
   });
 
   it("lets plain reads through", () => {
-    for (const key of ["project.get_status", "asset.list", "level.get_outliner", "reflection.reflect_class"]) {
+    for (const key of [
+      "project.get_status",
+      "asset.list",
+      "level.get_outliner",
+      "reflection.reflect_class",
+      "animation.read_control_rig_edit",
+    ]) {
       expect(classifyTaskClass(key).class, key).toBe("read");
       expect(requiresExplicitEditor("read")).toBe(false);
     }
+    expect(classifyTaskClass("animation.read_control_rig_edit").source).toBe("override");
   });
 
   it("reads a mutate verb anywhere in the name, not only at the front", () => {
@@ -105,6 +114,39 @@ describe("action classification", () => {
     const stranger = classifyActionClass("someplugin", "frobnicate_widget");
     expect(stranger).toEqual({ class: "unknown", source: "unresolved" });
     expect(requiresExplicitEditor(stranger.class)).toBe(true);
+  });
+
+  it("does not let a trailing read verb turn a mutation into a read", () => {
+    // The case this rule was written from. `wire_rvt_sample` added a sampler
+    // node to a material and classified as a READ, because `sample` is a read
+    // verb and the old rule accepted one anywhere in the name. Untargeted
+    // dispatch would have let it edit whichever editor was active. It was
+    // caught by a person reading the name, not by anything here, and renamed
+    // to `add_rvt_sampler`, which fixed the name and not the rule.
+    //
+    // A read verb now counts only in the leading segment. Everything else
+    // falls to `unresolved`, which is gated like a mutation and which the
+    // drift guard at the top of this file fails on, so the next one is a CI
+    // failure asking for a decision rather than a wrong-editor write.
+    const trailing = classifyActionClass("material", "wire_rvt_sample");
+    expect(trailing).toEqual({ class: "unknown", source: "unresolved" });
+    expect(requiresExplicitEditor(trailing.class)).toBe(true);
+
+    // The shipped spelling leads with a mutate verb and is unambiguous.
+    expect(classifyActionClass("material", "add_rvt_sampler").class).toBe("mutate");
+
+    // A leading read verb still settles it with no override needed.
+    expect(classifyActionClass("material", "read_runtime_virtual_texture")).toEqual({
+      class: "read",
+      source: "lexicon",
+    });
+
+    // And the genuine reads whose names lead with a subsystem are decided by
+    // an override that says so, not by a verb the scanner happened to find.
+    expect(classifyActionClass("audio", "metasound_validate")).toEqual({
+      class: "read",
+      source: "override",
+    });
   });
 
   it("does not require a target for the session-registry actions", () => {

@@ -1,6 +1,7 @@
 #include "EditorHandlers.h"
 #include "HandlerRegistry.h"
 #include "HandlerUtils.h"
+#include "HandlerPagination.h"
 
 #include "MessageLogModule.h"
 #include "IMessageLogListing.h"
@@ -28,6 +29,7 @@
 #include "Framework/Docking/TabManager.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "ISettingsModule.h"
+#include "Interfaces/IMainFrameModule.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigContext.h"
@@ -40,8 +42,8 @@
 #include "ContentStreaming.h"
 #include "RenderingThread.h"
 #include "Misc/AutomationTest.h"
-#include "HAL/PlatformTime.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "Slate/SceneViewport.h"
 #include "HAL/PlatformMemory.h"
 #include "Misc/App.h"
@@ -241,12 +243,43 @@ void FEditorHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("set_viewport_camera"), &SetViewportCamera);
 	Registry.RegisterHandler(TEXT("undo"), &Undo);
 	Registry.RegisterHandler(TEXT("redo"), &Redo);
+	Registry.RegisterHandler(TEXT("get_viewport_state"), &GetViewportState);
+	Registry.RegisterHandler(TEXT("set_view_mode"), &SetViewMode);
+	Registry.RegisterHandler(TEXT("set_viewport_exposure"), &SetViewportExposure);
+	Registry.RegisterHandler(TEXT("set_viewport_view"), &SetViewportView);
+	Registry.RegisterHandler(TEXT("set_game_view"), &SetGameView);
+	Registry.RegisterHandler(TEXT("redraw_viewport"), &RedrawViewport);
+	Registry.RegisterHandler(TEXT("begin_editor_transaction"), &BeginEditorTransaction);
+	Registry.RegisterHandler(TEXT("end_editor_transaction"), &EndEditorTransaction);
+	Registry.RegisterHandler(TEXT("cancel_editor_transaction"), &CancelEditorTransaction);
+	Registry.RegisterHandler(TEXT("get_undo_state"), &GetUndoState);
+	Registry.RegisterHandler(TEXT("undo_redo_steps"), &UndoRedoSteps);
+	Registry.RegisterHandler(TEXT("get_transaction_history"), &GetTransactionHistory);
+	// Insights trace control, frame timing and standalone runs, in
+	// EditorHandlers_Profiling.cpp.
+	Registry.RegisterHandler(TEXT("start_insights_trace"), &StartInsightsTrace);
+	Registry.RegisterHandler(TEXT("stop_insights_trace"), &StopInsightsTrace);
+	Registry.RegisterHandler(TEXT("pause_insights_trace"), &PauseInsightsTrace);
+	Registry.RegisterHandler(TEXT("get_insights_trace_status"), &GetInsightsTraceStatus);
+	Registry.RegisterHandler(TEXT("list_trace_channels"), &ListTraceChannels);
+	Registry.RegisterHandler(TEXT("set_trace_channels"), &SetTraceChannels);
+	Registry.RegisterHandler(TEXT("begin_profile_region"), &BeginProfileRegion);
+	Registry.RegisterHandler(TEXT("end_profile_region"), &EndProfileRegion);
+	Registry.RegisterHandler(TEXT("add_trace_bookmark"), &AddTraceBookmark);
+	Registry.RegisterHandler(TEXT("get_frame_timing"), &GetFrameTiming);
+	// trigger_hitch blocks the game thread for up to 5 seconds by design, which
+	// is longer than a default handler budget allows for.
+	Registry.RegisterHandlerWithTimeout(TEXT("trigger_hitch"), &TriggerHitch, 30.0f);
+	Registry.RegisterHandler(TEXT("launch_standalone_game"), &LaunchStandaloneGame);
+	Registry.RegisterHandler(TEXT("get_standalone_status"), &GetStandaloneStatus);
+	Registry.RegisterHandler(TEXT("stop_standalone_game"), &StopStandaloneGame);
 	Registry.RegisterHandler(TEXT("reload_handlers"), &ReloadHandlers);
 	// save_asset is owned by FAssetHandlers (#768: adds force, file size, mtime).
 	// Registering it here too meant the winner was decided by registration
 	// order in BridgeServer.cpp, which is not a contract.
 	Registry.RegisterHandler(TEXT("save_dirty"), &SaveDirty);
 	Registry.RegisterHandler(TEXT("list_dirty_packages"), &ListDirtyPackages);
+	Registry.RegisterHandler(TEXT("get_world_state"), &GetWorldState);
 	Registry.RegisterHandler(TEXT("request_editor_shutdown"), &RequestEditorShutdown);
 	Registry.RegisterHandler(TEXT("list_pie_instances"), &ListPIEInstances);
 	Registry.RegisterHandler(TEXT("invoke_object_function"), &InvokeObjectFunction);
@@ -255,6 +288,8 @@ void FEditorHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("read_bone_transforms"), &ReadBoneTransforms);
 	Registry.RegisterHandler(TEXT("teleport_runtime_actor"), &TeleportRuntimeActor);
 	Registry.RegisterHandler(TEXT("set_movement_mode"), &SetMovementMode);
+	Registry.RegisterHandler(TEXT("set_runtime_visibility"), &SetRuntimeVisibility);
+	Registry.RegisterHandler(TEXT("restore_runtime_visibility"), &RestoreRuntimeVisibility);
 	// #802: resolve a live instance path, and write to a live instance.
 	Registry.RegisterHandler(TEXT("find_object"), &FindLiveObjects);
 	Registry.RegisterHandler(TEXT("set_object_property"), &SetObjectProperty);
@@ -319,6 +354,18 @@ TSharedPtr<FJsonValue> FEditorHandlers::ExecuteCommand(const TSharedPtr<FJsonObj
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("command"), Command);
+	// The command was dispatched. Whether it changed anything is the command's
+	// business: the console reports nothing back that this handler could read.
+	Result->SetBoolField(TEXT("changed"), true);
+	// No rollback. An arbitrary console command has no captured before-state:
+	// the string is opaque here, most commands are not writes to a value that
+	// could be read first, and the ones that are (a cvar assignment, a toggle)
+	// invert to their previous value rather than to running the same command
+	// again. Use editor(set_cvars) when the write is a console variable - it
+	// reads the old value first and emits the inverse.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("A console command's effect is opaque to the bridge and nothing was captured before it ran. Re-running the same command is not an inverse. For console variables use editor(set_cvars), which records the previous value and emits a rollback that restores it."));
 	return MCPResult(Result);
 }
 
@@ -387,6 +434,16 @@ TSharedPtr<FJsonValue> FEditorHandlers::ExecutePython(const TSharedPtr<FJsonObje
 		CombinedOutput += Entry.Output;
 	}
 	Result->SetStringField(TEXT("output"), CombinedOutput);
+
+	// The script ran (or failed to). What it wrote is its own business: the
+	// interpreter reports no diff this handler could read, and a script that is
+	// a pure query is indistinguishable from one that rewrote the project.
+	Result->SetBoolField(TEXT("changed"), bSuccess);
+	// No rollback. Arbitrary Python can do anything, nothing was captured
+	// before it ran, and there is no inverse script to name.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Arbitrary Python has no inverse and nothing was captured before it ran. Wrap the writes in editor(begin_editor_transaction) and roll back with editor(cancel_editor_transaction) when they are transactional, or write the undo script yourself."));
 
 	return MCPResult(Result);
 }
@@ -475,6 +532,15 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunPythonFile(const TSharedPtr<FJsonObje
 	Result->SetArrayField(TEXT("log_output"), LogArray);
 	Result->SetStringField(TEXT("output"), CombinedOutput);
 
+	// The file ran (or failed to). What it wrote is its own business: the
+	// interpreter reports no diff this handler could read.
+	Result->SetBoolField(TEXT("changed"), bSuccess);
+	// No rollback. An arbitrary script file can do anything, nothing was
+	// captured before it ran, and there is no inverse script to name.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("An arbitrary script file has no inverse and nothing was captured before it ran. Wrap the writes in editor(begin_editor_transaction) and roll back with editor(cancel_editor_transaction) when they are transactional, or ship an undo script alongside it."));
+
 	return MCPResult(Result);
 }
 
@@ -539,6 +605,16 @@ TSharedPtr<FJsonValue> FEditorHandlers::PurgePythonModules(const TSharedPtr<FJso
 	Result->SetStringField(TEXT("prefix"), Prefix);
 	Result->SetArrayField(TEXT("purged"), Purged);
 	Result->SetNumberField(TEXT("count"), Purged.Num());
+	// A prefix that matched nothing left sys.modules exactly as it was, which
+	// is also what a replay of this call finds.
+	Result->SetBoolField(TEXT("changed"), Purged.Num() > 0);
+	// No rollback. Re-importing is not the inverse of a purge: it reloads the
+	// modules from what is on disk NOW, and the module objects the purge
+	// dropped (with whatever state they held) are gone. Reloading the current
+	// files is also the reason the purge was asked for in the first place.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The purged module objects and the state they held cannot be put back. Importing the same names again builds new modules from the files on disk, which is a fresh load rather than a restore, and there is no bridge call that does it."));
 	return MCPResult(Result);
 }
 
@@ -555,9 +631,26 @@ TSharedPtr<FJsonValue> FEditorHandlers::CloseSequence(const TSharedPtr<FJsonObje
 
 	auto Result = MCPSuccess();
 	Result->SetBoolField(TEXT("wasOpen"), bWasOpen);
+	Result->SetBoolField(TEXT("changed"), bWasOpen);
 	if (bWasOpen)
 	{
 		Result->SetStringField(TEXT("closedSequence"), OpenPath);
+		// The inverse of closing the Sequencer on a sequence is opening that
+		// sequence again, which is what open_asset does for a ULevelSequence.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("assetPath"), OpenPath);
+		MCPSetRollback(Result, TEXT("open_asset"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Reopens the same sequence in Sequencer. Only the fact that it is open comes back: the playhead position, the selection, the track expansion and any locked-camera state the closed editor held are not captured and are not restored."));
+	}
+	else
+	{
+		// Nothing was open, so nothing was closed and there is nothing to
+		// reopen. This is the idempotent replay of a flow that already closed.
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("No sequence was open, so nothing changed and there is nothing to restore."));
 	}
 	return MCPResult(Result);
 }
@@ -569,16 +662,27 @@ TSharedPtr<FJsonValue> FEditorHandlers::OpenTab(const TSharedPtr<FJsonObject>& P
 	FString TabId;
 	if (auto Err = RequireString(Params, TEXT("tabId"), TabId)) return Err;
 
+	// Asked before invoking: TryInvokeTab draws attention to a tab that is
+	// already up and returns it either way, so this is the only point at which
+	// "was it already open" is answerable.
+	const bool bAlreadyOpen = FGlobalTabmanager::Get()->FindExistingLiveTab(FTabId(*TabId)).IsValid();
 	TSharedPtr<SDockTab> Tab = FGlobalTabmanager::Get()->TryInvokeTab(FTabId(*TabId));
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("tabId"), TabId);
 	Result->SetBoolField(TEXT("opened"), Tab.IsValid());
+	Result->SetBoolField(TEXT("alreadyOpen"), bAlreadyOpen);
+	Result->SetBoolField(TEXT("changed"), Tab.IsValid() && !bAlreadyOpen);
 	if (!Tab.IsValid())
 	{
 		Result->SetBoolField(TEXT("success"), false);
 		Result->SetStringField(TEXT("error"), FString::Printf(TEXT("No registered tab with id '%s' (try 'ProjectSettings', 'OutputLog', 'ContentBrowserTab1', ...)"), *TabId));
 	}
+	// No rollback: nothing in the bridge closes an editor tab. close_sequence
+	// is the one exception and it is specific to Sequencer, not a tab id.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("No bridge call closes an editor tab by id, so an opened tab cannot be put away again. Nothing outside the editor's own window layout was written."));
 	return MCPResult(Result);
 }
 
@@ -609,7 +713,9 @@ TSharedPtr<FJsonValue> FEditorHandlers::OpenSettings(const TSharedPtr<FJsonObjec
 	}
 
 	// Make sure the viewer tab exists, then show the requested section.
-	FGlobalTabmanager::Get()->TryInvokeTab(FTabId(Container == TEXT("Editor") ? TEXT("EditorSettings") : TEXT("ProjectSettings")));
+	const FTabId ViewerTabId(Container == TEXT("Editor") ? TEXT("EditorSettings") : TEXT("ProjectSettings"));
+	const bool bAlreadyOpen = FGlobalTabmanager::Get()->FindExistingLiveTab(ViewerTabId).IsValid();
+	FGlobalTabmanager::Get()->TryInvokeTab(ViewerTabId);
 	if (!Category.IsEmpty())
 	{
 		SettingsModule->ShowViewer(FName(*Container), FName(*Category), FName(*Section));
@@ -619,6 +725,15 @@ TSharedPtr<FJsonValue> FEditorHandlers::OpenSettings(const TSharedPtr<FJsonObjec
 	Result->SetStringField(TEXT("container"), Container);
 	Result->SetStringField(TEXT("category"), Category);
 	Result->SetStringField(TEXT("section"), Section);
+	Result->SetBoolField(TEXT("alreadyOpen"), bAlreadyOpen);
+	// Navigating an already-open viewer to a different section is still a
+	// change to what it shows, so only a repeat with no section is a true no-op.
+	Result->SetBoolField(TEXT("changed"), !bAlreadyOpen || !Category.IsEmpty());
+	// No rollback: nothing in the bridge closes a settings viewer or reads back
+	// which section it was showing, so neither half can be restored.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("No bridge call closes the settings viewer, and the section it was showing before is not readable, so there is nothing to restore it to. This opens and navigates editor UI; it writes no project setting."));
 	return MCPResult(Result);
 }
 
@@ -659,6 +774,71 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetProperty(const TSharedPtr<FJsonObject
 		return MCPError(ResolvePropertyErr);
 	}
 
+	// Capture what is about to be overwritten. This is the only value an
+	// inverse call could restore, and it is unreadable once the write lands.
+	//
+	// Structured, not export text. Exported text is refused or misread on
+	// replay in three ways: a TMap with a struct key exports pairs that
+	// ImportMapText rejects, a gameplay tag exports as TagName="A.B" rather
+	// than the plain name its setter looks up, and a null object reference
+	// exports as the literal None, which the setter then tries to load.
+	// SerializeValue is the read half of the setter's own format.
+	//
+	// It does NOT make a float exact. MCPJsonProperty::SetJsonOnPropertyImpl
+	// has no numeric branch (its only integer write is the enum one), so a
+	// JSON number falls through to the export-text fallback, is stringified by
+	// FString::SanitizeFloat, and SanitizeFloat is Printf("%f"): six
+	// fractional digits with trailing zeros stripped. So 1e-9 still restores
+	// as zero and 0.123456789 still restores as 0.123457, and an int64 past
+	// 2^53 loses its low bits to the double it travelled in. The truncation
+	// moved from the reader to the writer rather than going away. What did
+	// change is that the probe below now MEASURES it, so those values are
+	// reported rollbackLossy instead of silently restoring wrong. Making them
+	// exact needs a numeric branch in the shared setter, which is not this
+	// file.
+	TSharedPtr<FJsonValue> PreviousStructured =
+		FMCPJsonSerializer::SerializeValue(PropertyValue, Property);
+
+	// A raw copy of the same value, which answers two questions no pair of
+	// exported strings can: whether the write below actually changed anything,
+	// and whether the rollback this call is about to advertise really restores
+	// what was here. FText and instanced subobjects are new instances on every
+	// import and are never Identical, so they are reported as uncompared
+	// rather than as a false mismatch.
+	const bool bComparable = MCPJsonProperty::PropertyIsComparableByIdentity(Property);
+	FDefaultConstructedPropertyElement PreviousRaw(Property);
+	Property->CopyCompleteValue(PreviousRaw.GetObjAddress(), PropertyValue);
+
+	// Prove the round trip rather than asserting it: apply the exact value the
+	// rollback would send to a scratch copy and compare. The two ways this can
+	// go wrong are kept apart, because they call for opposite answers. If the
+	// setter REFUSES the value the rollback cannot run at all and must not be
+	// advertised - an FTransform is the common case, since it serializes as
+	// translation/rotation/scale with a Rotator while its reflected fields are
+	// Translation, Rotation as an FQuat and Scale3D, so the replay fails on
+	// the field names. If the setter accepts it and the result differs, the
+	// rollback runs and lands somewhere near, which is lossy but usable.
+	// This costs one deserialize on a path that already runs
+	// PostEditChangeProperty and, by default, writes the package to disk.
+	bool bRollbackApplies = false;
+	bool bRollbackRoundTrips = false;
+	FString ProbeError;
+	if (bComparable)
+	{
+		FDefaultConstructedPropertyElement Probe(Property);
+		bRollbackApplies =
+			MCPJsonProperty::SetJsonOnProperty(Property, Probe.GetObjAddress(), PreviousStructured, ProbeError);
+		bRollbackRoundTrips = bRollbackApplies
+			&& Property->Identical(Probe.GetObjAddress(), PreviousRaw.GetObjAddress(), PPF_None);
+	}
+	else
+	{
+		// Not comparable, so the probe would prove nothing either way. The
+		// rollback is still offered: it is the same call that wrote the value
+		// in the first place.
+		bRollbackApplies = true;
+	}
+
 	Asset->Modify();
 	if (LeafOwner && LeafOwner != Asset)
 	{
@@ -693,6 +873,58 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetProperty(const TSharedPtr<FJsonObject
 	Result->SetStringField(TEXT("propertyName"), PropertyName);
 	Result->SetStringField(TEXT("type"), Property->GetCPPType());
 	Result->SetBoolField(TEXT("saved"), bSave);
+	// previousValue and value are BOTH structured, and set_object_property
+	// reports the same pair in the same form. A caller that reads them off one
+	// action must not have to re-parse them off the other.
+	Result->SetField(TEXT("previousValue"), PreviousStructured);
+	Result->SetField(TEXT("value"), FMCPJsonSerializer::SerializeValue(PropertyValue, Property));
+	// The property's own comparison, not a string one. A value not comparable
+	// by identity says so instead of claiming a no-op it cannot establish.
+	const bool bChanged = !bComparable
+		|| !Property->Identical(PropertyValue, PreviousRaw.GetObjAddress(), PPF_None);
+	Result->SetBoolField(TEXT("changed"), bChanged);
+	// changeDetected has ONE meaning everywhere it appears: true when `changed`
+	// came from comparing the value before against the value after, false when
+	// it came from anything else.
+	Result->SetBoolField(TEXT("changeDetected"), bComparable);
+	if (bChanged) MCPSetUpdated(Result);
+
+	if (bRollbackApplies)
+	{
+		// Self-inverse: the same handler with the value this call replaced, in
+		// the structured form the setter takes back. Addressed with the path the
+		// caller used, which has just been proved to resolve to this object
+		// under these same rules, and with the same save flag so the undo
+		// persists exactly as far as the write did.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("objectPath"), AssetPath);
+		Payload->SetStringField(TEXT("propertyName"), PropertyName);
+		Payload->SetField(TEXT("value"), PreviousStructured);
+		Payload->SetBoolField(TEXT("save"), bSave);
+		MCPSetRollback(Result, TEXT("set_property"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), !bRollbackRoundTrips);
+		if (bRollbackRoundTrips)
+		{
+			Result->SetStringField(TEXT("rollbackNote"),
+				TEXT("The rollback value was applied to a scratch copy of this property and came back identical, so it restores the property's own value. That is what was measured: PostEditChangeProperty and the save are replayed but not verified, and side effects the first write had on other objects are not covered."));
+		}
+		else
+		{
+			Result->SetStringField(TEXT("rollbackNote"), bComparable
+				? TEXT("The rollback value applied to a scratch copy but did not come back identical, so the restore is approximate. The usual cause is a number: the shared setter has no numeric branch, so a JSON number is written through FString::SanitizeFloat and keeps six fractional digits. Property kinds the serializer has no structured form for, and a null object reference, land here too.")
+				: TEXT("The rollback value could not be verified: FText and instanced subobjects are fresh instances on every import and are never identical to the original, so no comparison can tell a good restore from a bad one here."));
+		}
+	}
+	else
+	{
+		// The setter refused its own serialization of this value, so replaying
+		// it would fail rather than restore. Advertising it would hand the flow
+		// engine a rollback that errors.
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("No rollback is offered: the value this call replaced does not survive its own round trip. Applying the serialized form to a scratch copy of the property was refused with: %s"),
+			*ProbeError));
+	}
 	// #820: report what actually landed for containers, so a caller can check
 	// the count without a second read.
 	if (FMapProperty* MapProp = CastField<FMapProperty>(Property))
@@ -862,9 +1094,15 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetRealtime(const TSharedPtr<FJsonObject
 	}
 
 	int32 ViewportsChanged = 0;
+	// The realtime flag is per viewport and this call writes one value to all of
+	// them, so the state being replaced is only restorable when every viewport
+	// already agreed. Counted rather than assumed.
+	int32 PreviouslyEnabled = 0;
+	int32 PreviouslyDisabled = 0;
 	for (FLevelEditorViewportClient* ViewportClient : GEditor->GetLevelViewportClients())
 	{
 		if (!ViewportClient) continue;
+		if (ViewportClient->IsRealtime()) ++PreviouslyEnabled; else ++PreviouslyDisabled;
 		ViewportClient->SetRealtime(bEnabled);
 		ViewportsChanged++;
 	}
@@ -873,6 +1111,23 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetRealtime(const TSharedPtr<FJsonObject
 	MCPSetUpdated(Result);
 	Result->SetBoolField(TEXT("enabled"), bEnabled);
 	Result->SetNumberField(TEXT("viewportsChanged"), ViewportsChanged);
+	Result->SetNumberField(TEXT("previouslyEnabled"), PreviouslyEnabled);
+	Result->SetNumberField(TEXT("previouslyDisabled"), PreviouslyDisabled);
+	const bool bChanged = bEnabled ? PreviouslyDisabled > 0 : PreviouslyEnabled > 0;
+	Result->SetBoolField(TEXT("changed"), bChanged);
+
+	// Self-inverse: the same handler with the flag every viewport held before.
+	const bool bWasMixed = PreviouslyEnabled > 0 && PreviouslyDisabled > 0;
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetBoolField(TEXT("enabled"), PreviouslyEnabled >= PreviouslyDisabled);
+	MCPSetRollback(Result, TEXT("set_realtime"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), bWasMixed);
+	if (bWasMixed)
+	{
+		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
+			TEXT("The viewports did not agree before this call (%d realtime, %d not) and this handler writes one flag to all of them, so the rollback restores the majority value to every viewport rather than the per-viewport split."),
+			PreviouslyEnabled, PreviouslyDisabled));
+	}
 	return MCPResult(Result);
 }
 
@@ -1165,7 +1420,11 @@ TSharedPtr<FJsonValue> FEditorHandlers::HitTestViewportPixel(const TSharedPtr<FJ
 		{
 			FString Label;
 			if (!V->TryGetString(Label)) continue;
-			if (AActor* A = FindActorByLabel(World, Label)) Query.AddIgnoredActor(A);
+			// #983: an ignore list is the plural case, so a label naming
+			// several actors ignores all of them.
+			TArray<AActor*> Matches;
+			MCPCollectActorsByToken(World, Label, EMCPActorMatch::LabelNameOrPath, Matches);
+			for (AActor* A : Matches) Query.AddIgnoredActor(A);
 		}
 	}
 
@@ -1174,6 +1433,19 @@ TSharedPtr<FJsonValue> FEditorHandlers::HitTestViewportPixel(const TSharedPtr<FJ
 
 	auto Result = MCPSuccess();
 	Result->SetBoolField(TEXT("hit"), bHit);
+	// MISCLASSIFIED, and these markers are the interim answer rather than the
+	// right one. This is a deprojection and a line trace: it writes nothing, so
+	// under the house rule (markers belong on handlers classifyActionClass
+	// calls a mutation, and only those) it should carry none. It is classified
+	// a mutation today, so it has to satisfy the convention or be exempted, and
+	// stating the truth is better than an exemption. The real fix is
+	// reclassifying it to a read in src/action-class.ts, after which these
+	// three lines should be deleted. Reported as misclassified, not fixed here,
+	// because that file is owned centrally.
+	Result->SetBoolField(TEXT("changed"), false);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("A query, not a write: this deprojects a viewport pixel into a world ray and traces it. No actor, asset or viewport state is touched."));
 	TSharedPtr<FJsonObject> RayObj = MakeShared<FJsonObject>();
 	TSharedPtr<FJsonObject> OriginObj = MakeShared<FJsonObject>();
 	OriginObj->SetNumberField(TEXT("x"), RayOrigin.X);
@@ -1192,6 +1464,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::HitTestViewportPixel(const TSharedPtr<FJ
 	AActor* HitActor = Hit.GetActor();
 	UPrimitiveComponent* HitComp = Hit.GetComponent();
 	if (HitActor) Result->SetStringField(TEXT("actorLabel"), HitActor->GetActorLabel());
+	if (HitActor) Result->SetStringField(TEXT("actorPath"), HitActor->GetPathName());
 	if (HitActor) Result->SetStringField(TEXT("actorClass"), HitActor->GetClass()->GetName());
 	if (HitComp)
 	{
@@ -1251,10 +1524,27 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetOutputLog(const TSharedPtr<FJsonObjec
 	FString Filter = OptionalString(Params, TEXT("filter"));
 	FString Category = OptionalString(Params, TEXT("category"));
 
+	// T3: paged. `maxLines` still selects the recency WINDOW read out of the
+	// ring buffer, so the default call returns what it always did. What it no
+	// longer does is stop at that count and say nothing: every matching line in
+	// the window is a row, and `limit` pages them.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params,
+			FString::Printf(TEXT("get_output_log|maxLines=%d|filter=%s|category=%s"),
+				MaxLines, *Filter, *Category),
+			/*DefaultLimit*/ 200, /*MaxLimit*/ 4096, Page))
+	{
+		return Err;
+	}
+
 	// Read from ring-buffer log capture (#82)
 	TArray<FMCPLogCapture::FMCPLogLine> RecentLines = FMCPLogCapture::Get().GetRecentLines(MaxLines * 2); // over-fetch for filtering
 
-	TArray<TSharedPtr<FJsonValue>> LinesArray;
+	// Chronological, oldest first, exactly as the ring buffer holds them. No
+	// sort: the log stream's own order is the contract here, and the sequence
+	// number the rows are anchored on is monotonic in it.
+	TArray<MCPPagination::FPageRow> Rows;
 	for (const FMCPLogCapture::FMCPLogLine& Line : RecentLines)
 	{
 		if (!Filter.IsEmpty() && !Line.Message.Contains(Filter, ESearchCase::IgnoreCase))
@@ -1270,15 +1560,16 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetOutputLog(const TSharedPtr<FJsonObjec
 		LineObj->SetStringField(TEXT("message"), Line.Message);
 		LineObj->SetStringField(TEXT("category"), Line.Category);
 		LineObj->SetStringField(TEXT("verbosity"), Line.Verbosity);
-		LinesArray.Add(MakeShared<FJsonValueObject>(LineObj));
-
-		if (LinesArray.Num() >= MaxLines) break;
+		LineObj->SetNumberField(TEXT("sequence"), Line.Sequence);
+		Rows.Add({ FString::FromInt(Line.Sequence), MakeShared<FJsonValueObject>(LineObj) });
 	}
 
 	auto Result = MCPSuccess();
-	Result->SetArrayField(TEXT("lines"), LinesArray);
-	Result->SetNumberField(TEXT("lineCount"), LinesArray.Num());
 	Result->SetNumberField(TEXT("maxLines"), MaxLines);
+	MCPPagination::EmitPage(Page, Rows, TEXT("lines"), Result);
+	// The old field name for the row count, kept so an existing caller reads
+	// the same answer out of the same name.
+	Result->SetNumberField(TEXT("lineCount"), Result->GetNumberField(TEXT("count")));
 	return MCPResult(Result);
 }
 
@@ -1287,25 +1578,45 @@ TSharedPtr<FJsonValue> FEditorHandlers::SearchLog(const TSharedPtr<FJsonObject>&
 	FString Query;
 	if (auto Err = RequireString(Params, TEXT("query"), Query)) return Err;
 
-	int32 MaxResults = OptionalInt(Params, TEXT("maxResults"), 100);
+	// The buffer holds 4096 lines, so this default collects every match in it
+	// rather than the first 100. It used to cap the SEARCH at 100 and report
+	// nothing about the rest, which read as "that is all there is".
+	const int32 MaxResults = FMath::Clamp(OptionalInt(Params, TEXT("maxResults"), 4096), 1, 4096);
+
+	// T3: paged.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params,
+			FString::Printf(TEXT("search_log|query=%s|maxResults=%d"), *Query, MaxResults),
+			/*DefaultLimit*/ 100, /*MaxLimit*/ 4096, Page))
+	{
+		return Err;
+	}
 
 	// Search ring-buffer log capture (#82)
 	TArray<FMCPLogCapture::FMCPLogLine> Matches = FMCPLogCapture::Get().Search(Query, MaxResults);
 
-	TArray<TSharedPtr<FJsonValue>> MatchesArray;
+	// Chronological, as the buffer holds them, anchored on each line's absolute
+	// sequence number. No sort: the stream's own order is what a log read means.
+	TArray<MCPPagination::FPageRow> Rows;
+	Rows.Reserve(Matches.Num());
 	for (const FMCPLogCapture::FMCPLogLine& Line : Matches)
 	{
 		TSharedPtr<FJsonObject> MatchObj = MakeShared<FJsonObject>();
 		MatchObj->SetStringField(TEXT("message"), Line.Message);
 		MatchObj->SetStringField(TEXT("category"), Line.Category);
 		MatchObj->SetStringField(TEXT("verbosity"), Line.Verbosity);
-		MatchesArray.Add(MakeShared<FJsonValueObject>(MatchObj));
+		MatchObj->SetNumberField(TEXT("sequence"), Line.Sequence);
+		Rows.Add({ FString::FromInt(Line.Sequence), MakeShared<FJsonValueObject>(MatchObj) });
 	}
 
 	auto Result = MCPSuccess();
-	Result->SetArrayField(TEXT("matches"), MatchesArray);
-	Result->SetNumberField(TEXT("matchCount"), MatchesArray.Num());
 	Result->SetStringField(TEXT("query"), Query);
+	// `maxResults` bounds the search itself, so say when it was the thing that
+	// ended the collection rather than the buffer running out.
+	Result->SetBoolField(TEXT("cappedAtMaxResults"), Rows.Num() >= MaxResults);
+	MCPPagination::EmitPage(Page, Rows, TEXT("matches"), Result);
+	Result->SetNumberField(TEXT("matchCount"), Result->GetNumberField(TEXT("count")));
 	return MCPResult(Result);
 }
 
@@ -1435,8 +1746,18 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetBuildStatus(const TSharedPtr<FJsonObj
 }
 TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJsonObject>& Params)
 {
-	FString Filename;
-	if (auto Err = RequireString(Params, TEXT("filename"), Filename)) return Err;
+	// #966: capture_scene_png names this parameter `outputPath` and this action
+	// named it `filename`, for the same thing, so passing one to the other
+	// failed on a call that was otherwise correct. Both are accepted by both.
+	FString Filename = OptionalString(Params, TEXT("filename"));
+	if (Filename.IsEmpty())
+	{
+		Filename = OptionalString(Params, TEXT("outputPath"));
+	}
+	if (Filename.IsEmpty())
+	{
+		return MCPError(TEXT("Missing 'filename' (also accepted as 'outputPath'): where to write the image"));
+	}
 
 	// Ensure the filename has a proper extension
 	if (!Filename.EndsWith(TEXT(".png")) && !Filename.EndsWith(TEXT(".jpg")) && !Filename.EndsWith(TEXT(".bmp")))
@@ -1563,6 +1884,9 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJson
 		{
 			return MCPError(TEXT("PNG encode failed"));
 		}
+		// Asked before the write, because it is the difference between creating
+		// a file and destroying whatever was at that path.
+		const bool bOverwrote = IFileManager::Get().FileExists(*FullPath);
 		const TArray64<uint8> PngData = PngWrapper->GetCompressed(100);
 		if (!FFileHelper::SaveArrayToFile(PngData, *FullPath))
 		{
@@ -1575,6 +1899,17 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJson
 		Result->SetNumberField(TEXT("width"), CaptureSize.X);
 		Result->SetNumberField(TEXT("height"), CaptureSize.Y);
 		Result->SetStringField(TEXT("note"), CaptureDescription);
+		Result->SetBoolField(TEXT("overwrote"), bOverwrote);
+		// A capture always writes a fresh frame, so it never finds work already
+		// done and skips it.
+		Result->SetBoolField(TEXT("changed"), true);
+		// No rollback: nothing in the bridge deletes a file from disk, so a
+		// capture cannot be taken back, and when it overwrote an existing image
+		// that image is gone as well.
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"), bOverwrote
+			? TEXT("No bridge call deletes a file from disk, and this capture replaced a file that was already at that path. Neither the new file nor the one it overwrote can be restored. Capture to a fresh path when a flow may need to roll back.")
+			: TEXT("No bridge call deletes a file from disk, so the captured image cannot be removed again. Nothing else was written."));
 		if (ReportContext && ReportContext->World())
 		{
 			Result->SetNumberField(TEXT("pieInstance"), ReportContext->PIEInstance);
@@ -1714,6 +2049,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJson
 		FullPath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Screenshots"), Filename);
 	}
 
+	// Asked before the request is queued, because it is the difference between
+	// creating a file and destroying whatever was at that path.
+	const bool bOverwrote = IFileManager::Get().FileExists(*FullPath);
+
 	// Request the screenshot
 	FScreenshotRequest::RequestScreenshot(FullPath, false, false);
 
@@ -1721,6 +2060,17 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJson
 	Result->SetStringField(TEXT("filename"), FullPath);
 	Result->SetStringField(TEXT("target"), TEXT("editor"));
 	Result->SetStringField(TEXT("note"), TEXT("Screenshot queued. The file will be written asynchronously by the renderer."));
+	Result->SetBoolField(TEXT("overwrote"), bOverwrote);
+	// The request was queued; a capture never finds work already done and
+	// skips it. The write itself happens after this response is sent.
+	Result->SetBoolField(TEXT("changed"), true);
+	// No rollback: nothing in the bridge deletes a file from disk, and the
+	// write is asynchronous, so a rollback could run before the file even
+	// exists and would have nothing to act on either way.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"), bOverwrote
+		? TEXT("No bridge call deletes a file from disk, and a file was already at that path when the request was queued. Capture to a fresh path when a flow may need to roll back.")
+		: TEXT("No bridge call deletes a file from disk, so the captured image cannot be removed again. The renderer also writes it after this response is sent, so there is nothing to act on at rollback time."));
 	return MCPResult(Result);
 }
 
@@ -1746,6 +2096,11 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetViewportCamera(const TSharedPtr<FJson
 		return MCPError(TEXT("No viewport client available"));
 	}
 
+	// Read the camera that is about to be replaced. This is the only state an
+	// inverse call could restore, and it is unreadable once the write lands.
+	const FVector PreviousLocation = ViewportClient->GetViewLocation();
+	const FRotator PreviousRotation = ViewportClient->GetViewRotation();
+
 	if (Params->HasField(TEXT("location")))
 	{
 		ViewportClient->SetViewLocation(OptionalVec3(Params, TEXT("location")));
@@ -1756,6 +2111,30 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetViewportCamera(const TSharedPtr<FJson
 	}
 
 	auto Result = MCPSuccess();
+	const FVector CurrentLocation = ViewportClient->GetViewLocation();
+	const FRotator CurrentRotation = ViewportClient->GetViewRotation();
+	TSharedPtr<FJsonObject> PrevLoc = MakeShared<FJsonObject>();
+	PrevLoc->SetNumberField(TEXT("x"), PreviousLocation.X);
+	PrevLoc->SetNumberField(TEXT("y"), PreviousLocation.Y);
+	PrevLoc->SetNumberField(TEXT("z"), PreviousLocation.Z);
+	TSharedPtr<FJsonObject> PrevRot = MakeShared<FJsonObject>();
+	PrevRot->SetNumberField(TEXT("pitch"), PreviousRotation.Pitch);
+	PrevRot->SetNumberField(TEXT("yaw"), PreviousRotation.Yaw);
+	PrevRot->SetNumberField(TEXT("roll"), PreviousRotation.Roll);
+	Result->SetObjectField(TEXT("previousLocation"), PrevLoc);
+	Result->SetObjectField(TEXT("previousRotation"), PrevRot);
+	Result->SetBoolField(TEXT("changed"),
+		!CurrentLocation.Equals(PreviousLocation) || !CurrentRotation.Equals(PreviousRotation));
+
+	// Self-inverse: the same handler with the camera this call replaced. Both
+	// halves are sent, so a location-only write still restores the whole pose.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetObjectField(TEXT("location"), PrevLoc);
+	Payload->SetObjectField(TEXT("rotation"), PrevRot);
+	MCPSetRollback(Result, TEXT("set_viewport_camera"), Payload);
+	Result->SetBoolField(TEXT("rollbackLossy"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Restores the view location and rotation. It targets the active level viewport the same way this call did, so a different viewport becoming active in between moves that one instead."));
 	return MCPResult(Result);
 }
 
@@ -1769,6 +2148,24 @@ TSharedPtr<FJsonValue> FEditorHandlers::Undo(const TSharedPtr<FJsonObject>& Para
 	bool bSuccess = GEditor->UndoTransaction();
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("success"), bSuccess);
+	// False means the undo buffer had nothing left to reverse, which is a
+	// no-op rather than a failure to report a change for.
+	Result->SetBoolField(TEXT("changed"), bSuccess);
+	if (bSuccess)
+	{
+		// Undo and redo really are each other's inverse: undoing pushes the
+		// step onto the redo stack, and editor(redo) pops exactly that step.
+		MCPSetRollback(Result, TEXT("redo"), MakeShared<FJsonObject>());
+		Result->SetBoolField(TEXT("rollbackLossy"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("editor(redo) re-applies the step this undid. The redo stack is cleared by any new transaction, so a write made between the undo and the rollback discards the step and the redo then does nothing."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Nothing was undone, so there is nothing to redo."));
+	}
 	return MCPResult(Result);
 }
 
@@ -1782,6 +2179,24 @@ TSharedPtr<FJsonValue> FEditorHandlers::Redo(const TSharedPtr<FJsonObject>& Para
 	bool bSuccess = GEditor->RedoTransaction();
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetBoolField(TEXT("success"), bSuccess);
+	// False means the redo stack was empty, which is a no-op rather than a
+	// failure to report a change for.
+	Result->SetBoolField(TEXT("changed"), bSuccess);
+	if (bSuccess)
+	{
+		// Redo and undo really are each other's inverse: redoing pushes the
+		// step back onto the undo stack, and editor(undo) reverses exactly it.
+		MCPSetRollback(Result, TEXT("undo"), MakeShared<FJsonObject>());
+		Result->SetBoolField(TEXT("rollbackLossy"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("editor(undo) reverses the step this re-applied, as long as no later transaction was recorded on top of it. When one was, the undo reverses that newer step instead."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Nothing was redone, so there is nothing to undo."));
+	}
 	return MCPResult(Result);
 }
 
@@ -1789,6 +2204,13 @@ TSharedPtr<FJsonValue> FEditorHandlers::ReloadHandlers(const TSharedPtr<FJsonObj
 {
 	// No-op in C++ bridge - this was used in the Python bridge to reload Python handler modules.
 	auto Result = MCPSuccess();
+	// Nothing to reload: handlers are registered once at module startup, so
+	// this writes no state at all and every call is the same no-op.
+	Result->SetBoolField(TEXT("changed"), false);
+	Result->SetBoolField(TEXT("unchanged"), true);
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Nothing happened, so there is nothing to undo. Handler registration is fixed for the life of the loaded module; editor(hot_reload) is what replaces the code behind it."));
 	return MCPResult(Result);
 }
 
@@ -1867,6 +2289,14 @@ TSharedPtr<FJsonValue> FEditorHandlers::SaveDirty(const TSharedPtr<FJsonObject>&
 		Result->SetArrayField(TEXT("failed"), Failed);
 		Result->SetBoolField(TEXT("success"), false);
 	}
+	// Nothing dirty means nothing was written, which is what a replay of this
+	// call after a successful one finds.
+	Result->SetBoolField(TEXT("changed"), Saved.Num() > 0);
+	// No rollback: the previous contents of each .uasset were overwritten on
+	// disk and are not held anywhere the bridge can reach.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("SavePackage overwrites each package on disk and the bytes it replaced are gone. Nothing un-saves a package, and marking one dirty again would not restore its previous contents. Recover from source control if the write was wrong."));
 	return MCPResult(Result);
 }
 
@@ -1898,6 +2328,71 @@ TSharedPtr<FJsonValue> FEditorHandlers::ListDirtyPackages(const TSharedPtr<FJson
 	Result->SetNumberField(TEXT("mapCount"), Maps.Num());
 	Result->SetArrayField(TEXT("content"), Content);
 	Result->SetArrayField(TEXT("maps"), Maps);
+	return MCPResult(Result);
+}
+
+// #920 / #921: one read that answers "which world is open, and what is unsaved"
+// together. level(get_current) and list_dirty_packages are two calls, so the
+// editor can change between them and neither answer proves which world the
+// other described. Both reports were filed independently by the same team,
+// which is a fair signal that two calls is genuinely not good enough for a QA
+// gate. This runs in one game-thread dispatch, so the pair is consistent.
+TSharedPtr<FJsonValue> FEditorHandlers::GetWorldState(const TSharedPtr<FJsonObject>& Params)
+{
+	if (!GEditor)
+	{
+		return MCPError(TEXT("Editor not available"));
+	}
+
+	UWorld* EditorWorld = GEditor->GetEditorWorldContext().World();
+	if (!EditorWorld)
+	{
+		// Fail closed. An empty answer here would read as "nothing is open and
+		// nothing is dirty", which is the reassuring shape of a wrong answer.
+		return MCPError(TEXT("No editor world is currently resolvable, so world state cannot be reported"));
+	}
+
+	auto Result = MCPSuccess();
+
+	UPackage* WorldPackage = EditorWorld->GetOutermost();
+	Result->SetStringField(TEXT("editorWorldName"), EditorWorld->GetName());
+	Result->SetStringField(TEXT("editorWorldPackage"), WorldPackage ? WorldPackage->GetName() : FString());
+	Result->SetBoolField(TEXT("worldPackageDirty"), WorldPackage != nullptr && WorldPackage->IsDirty());
+
+	if (ULevel* Persistent = EditorWorld->PersistentLevel)
+	{
+		if (UPackage* LevelPackage = Persistent->GetOutermost())
+		{
+			Result->SetStringField(TEXT("persistentLevelPackage"), LevelPackage->GetName());
+		}
+	}
+
+	// PIE and SIE are distinct states and a caller acting on the wrong one gets
+	// a confidently wrong result, so report both rather than one "inPIE" flag.
+	const bool bSimulating = GEditor->bIsSimulatingInEditor;
+	const bool bPlayWorld = GEditor->PlayWorld != nullptr;
+	Result->SetBoolField(TEXT("playInEditor"), bPlayWorld && !bSimulating);
+	Result->SetBoolField(TEXT("simulateInEditor"), bSimulating);
+	Result->SetStringField(TEXT("mode"), bSimulating ? TEXT("simulate") : (bPlayWorld ? TEXT("play") : TEXT("editor")));
+
+	const FDirtyEditorPackages Dirty = CollectDirtyEditorPackages();
+	TArray<FString> All;
+	All.Reserve(Dirty.Content.Num() + Dirty.Maps.Num());
+	All.Append(Dirty.Content);
+	All.Append(Dirty.Maps);
+	All.Sort();
+
+	TArray<TSharedPtr<FJsonValue>> DirtyJson;
+	DirtyJson.Reserve(All.Num());
+	for (const FString& PackageName : All)
+	{
+		DirtyJson.Add(MakeShared<FJsonValueString>(PackageName));
+	}
+	Result->SetArrayField(TEXT("dirtyPackages"), DirtyJson);
+	Result->SetNumberField(TEXT("dirtyPackageCount"), All.Num());
+	Result->SetNumberField(TEXT("dirtyContentCount"), Dirty.Content.Num());
+	Result->SetNumberField(TEXT("dirtyMapCount"), Dirty.Maps.Num());
+
 	return MCPResult(Result);
 }
 
@@ -1958,28 +2453,37 @@ TSharedPtr<FJsonValue> FEditorHandlers::RequestEditorShutdown(const TSharedPtr<F
 			{
 				return true;
 			}
-			UKismetSystemLibrary::QuitEditor();
+			IMainFrameModule& MainFrameModule = FModuleManager::LoadModuleChecked<IMainFrameModule>(TEXT("MainFrame"));
+			MainFrameModule.RequestCloseEditor();
 			return false;
 		}),
 		1.0f);
 
 	Result->SetBoolField(TEXT("scheduled"), true);
 	Result->SetStringField(TEXT("message"), TEXT("Graceful editor shutdown scheduled; active PIE/SIE will end before close"));
+	// The early returns above leave scheduled=false and success=false, so
+	// reaching here always armed a shutdown that was not already armed.
+	Result->SetBoolField(TEXT("changed"), true);
+	// No rollback. The ticker cannot be cancelled from here, and once it fires
+	// the editor is closing: a rollback would either arrive too late to matter
+	// or arrive after the process that would run it is gone.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("The scheduled close cannot be called off, and nothing restarts the editor from inside it. editor(start_editor) launches a NEW editor process rather than restoring this session."));
 	return MCPResult(Result);
 }
 
 TSharedPtr<FJsonValue> FEditorHandlers::FocusViewportOnActor(const TSharedPtr<FJsonObject>& Params)
 {
 	FString ActorLabel;
-	if (auto Err = RequireString(Params, TEXT("actorLabel"), ActorLabel)) return Err;
+	if (auto Err = RequireStringAlt(Params, TEXT("actorLabel"), TEXT("actorPath"), ActorLabel)) return Err;
 
 	REQUIRE_EDITOR_WORLD(World);
 
-	AActor* TargetActor = FindActorByLabel(World, ActorLabel);
-	if (!TargetActor)
-	{
-		return MCPError(FString::Printf(TEXT("Actor '%s' not found"), *ActorLabel));
-	}
+	TSharedPtr<FJsonValue> ActorErr;
+	AActor* TargetActor = MCPResolveActor(World, Params, ActorErr);
+	if (!TargetActor) return ActorErr;
+	ActorLabel = TargetActor->GetActorLabel();
 
 	// Get the viewport client
 	FLevelEditorViewportClient* ViewportClient = GCurrentLevelEditingViewportClient;
@@ -1997,8 +2501,21 @@ TSharedPtr<FJsonValue> FEditorHandlers::FocusViewportOnActor(const TSharedPtr<FJ
 		return MCPError(TEXT("No viewport client available"));
 	}
 
+	// Read the camera that is about to be moved. This is the only state an
+	// inverse call could restore, and it is unreadable once the focus lands.
+	const FVector PreviousLocation = ViewportClient->GetViewLocation();
+	const FRotator PreviousRotation = ViewportClient->GetViewRotation();
+	const bool bViewportIsOrtho = ViewportClient->IsOrtho();
+
 	// Focus on the actor's bounding box
 	FBox ActorBounds = TargetActor->GetComponentsBoundingBox(true);
+	// Which branch runs decides whether the camera move is observable here.
+	// FocusViewportOnBox defaults bInstant to false and hands the move to
+	// TransitionToLocation, which, whenever the client has a real viewport
+	// widget, only sets DesiredLocation and starts a curve: ViewLocation is
+	// advanced by UpdateTransition on later ticks, so reading it back in this
+	// call still returns the location the camera had before the focus.
+	const bool bFocusedOnBounds = ActorBounds.IsValid != 0;
 	if (ActorBounds.IsValid)
 	{
 		ViewportClient->FocusViewportOnBox(ActorBounds);
@@ -2022,6 +2539,58 @@ TSharedPtr<FJsonValue> FEditorHandlers::FocusViewportOnActor(const TSharedPtr<FJ
 	auto Result = MCPSuccess();
 	Result->SetObjectField(TEXT("viewLocation"), LocObj);
 	Result->SetStringField(TEXT("actorLabel"), ActorLabel);
+	Result->SetStringField(TEXT("actorPath"), TargetActor->GetPathName());
+
+	TSharedPtr<FJsonObject> PrevLoc = MakeShared<FJsonObject>();
+	PrevLoc->SetNumberField(TEXT("x"), PreviousLocation.X);
+	PrevLoc->SetNumberField(TEXT("y"), PreviousLocation.Y);
+	PrevLoc->SetNumberField(TEXT("z"), PreviousLocation.Z);
+	TSharedPtr<FJsonObject> PrevRot = MakeShared<FJsonObject>();
+	PrevRot->SetNumberField(TEXT("pitch"), PreviousRotation.Pitch);
+	PrevRot->SetNumberField(TEXT("yaw"), PreviousRotation.Yaw);
+	PrevRot->SetNumberField(TEXT("roll"), PreviousRotation.Roll);
+	Result->SetObjectField(TEXT("previousLocation"), PrevLoc);
+	Result->SetObjectField(TEXT("previousRotation"), PrevRot);
+	// The bounds branch animates, so a read-back here would compare the camera
+	// against itself and report changed=false for a call that visibly moves it.
+	// Only the fallback branch writes the transform outright and is comparable.
+	Result->SetBoolField(TEXT("changed"), bFocusedOnBounds
+		|| !FinalLocation.Equals(PreviousLocation)
+		|| !ViewportClient->GetViewRotation().Equals(PreviousRotation));
+	Result->SetBoolField(TEXT("changeDetected"), !bFocusedOnBounds);
+	if (bFocusedOnBounds)
+	{
+		Result->SetStringField(TEXT("viewLocationNote"),
+			TEXT("The camera moves to the framed position over several ticks, so viewLocation is where it started rather than where it will end up. Read it back with editor(get_viewport_state) after the transition to see the destination."));
+	}
+
+	// The inverse of framing an actor is putting the camera back where it was,
+	// which is what set_viewport_camera writes. Both halves are sent so the
+	// whole pose comes back, and SetViewLocation assigns DesiredLocation as
+	// well as ViewLocation, so a rollback that runs mid-transition ends the
+	// animation instead of being overwritten by the next tick.
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetObjectField(TEXT("location"), PrevLoc);
+	Payload->SetObjectField(TEXT("rotation"), PrevRot);
+	MCPSetRollback(Result, TEXT("set_viewport_camera"), Payload);
+	// Lossy either way when the bounds branch ran: it writes more viewport
+	// state than set_viewport_camera can write back.
+	Result->SetBoolField(TEXT("rollbackLossy"), bFocusedOnBounds);
+	if (bFocusedOnBounds)
+	{
+		// FocusViewportOnBox calls ToggleOrbitCamera(false) and
+		// CameraController->ResetVelocity() before it branches on projection,
+		// so both of those apply either way; SetLookAt is the one the
+		// perspective branch adds. set_viewport_camera writes none of them.
+		Result->SetStringField(TEXT("rollbackNote"), bViewportIsOrtho
+			? TEXT("Restores the view location and rotation only. Framing a box in an orthographic viewport also rewrites its ortho zoom, turns orbit mode off and resets the camera controller's velocity, and set_viewport_camera has no parameter for any of those, so they stay as this call left them.")
+			: TEXT("Restores the view location and rotation only. Framing a box also moves the orbit look-at point onto the framed actor, turns orbit mode off and resets the camera controller's velocity, and set_viewport_camera writes none of those, so the pivot stays on the actor after the rollback."));
+	}
+	else
+	{
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The actor had no valid bounds, so this wrote the camera transform directly and restoring it is exact. It targets the active level viewport the same way this call did, so a different viewport becoming active in between moves that one instead."));
+	}
 	return MCPResult(Result);
 }
 TSharedPtr<FJsonValue> FEditorHandlers::CreateNewLevel(const TSharedPtr<FJsonObject>& Params)
@@ -2049,6 +2618,27 @@ TSharedPtr<FJsonValue> FEditorHandlers::CreateNewLevel(const TSharedPtr<FJsonObj
 		return MCPResult(Existed);
 	}
 
+	// #833: validate the destination BEFORE handing it to the subsystem.
+	// NewLevel("") logs "NewLevel. Failed to create the level." at Error and
+	// leaves the editor on an untitled map, so a caller that simply omitted the
+	// parameter produced an engine error in the log AND unloaded whatever level
+	// was open. Every one of these is knowable up front.
+	if (LevelPath.IsEmpty())
+	{
+		return MCPError(TEXT("levelPath is required (e.g. \"/Game/Maps/MyLevel\"). Nothing was created and the "
+			"currently loaded level was left alone."));
+	}
+	{
+		FText PackageNameError;
+		if (!FPackageName::IsValidLongPackageName(LevelPath, /*bIncludeReadOnlyRoots*/ false, &PackageNameError))
+		{
+			return MCPError(FString::Printf(
+				TEXT("levelPath '%s' is not a valid long package name: %s. Use a mounted root, e.g. ")
+				TEXT("\"/Game/Maps/MyLevel\". Nothing was created."),
+				*LevelPath, *PackageNameError.ToString()));
+		}
+	}
+
 	// #224: treat templateLevel="Empty" / "None" / "" as "no template",
 	// since callers reasonably read "Empty" as a sentinel for the empty
 	// template. NewLevelFromTemplate("/Game/X", "Empty") otherwise tries to
@@ -2070,16 +2660,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::CreateNewLevel(const TSharedPtr<FJsonObj
 	if (!bSuccess)
 	{
 		// #224: surface concrete reasons instead of a bare "Failed to create".
+		// The empty and malformed paths are rejected above, before the engine
+		// is asked, so what reaches here is a real refusal.
 		FString Reason;
-		if (LevelPath.IsEmpty())
-		{
-			Reason = TEXT("levelPath is required (e.g. \"/Game/Maps/MyLevel\")");
-		}
-		else if (!LevelPath.StartsWith(TEXT("/")))
-		{
-			Reason = FString::Printf(TEXT("levelPath must be a /Game/... mount point, got '%s'"), *LevelPath);
-		}
-		else if (bHasTemplate && !UEditorAssetLibrary::DoesAssetExist(TemplateLevel))
+		if (bHasTemplate && !UEditorAssetLibrary::DoesAssetExist(TemplateLevel))
 		{
 			Reason = FString::Printf(TEXT("templateLevel asset not found: '%s' (omit or pass \"Empty\" for an empty level)"), *TemplateLevel);
 		}
@@ -2120,6 +2704,20 @@ TSharedPtr<FJsonValue> FEditorHandlers::SaveCurrentLevel(const TSharedPtr<FJsonO
 		return MCPError(TEXT("LevelEditorSubsystem not available"));
 	}
 
+	// #833: an untitled map has no file to write, and SaveCurrentLevel answers
+	// that with "Can't save the level because it doesn't have a filename" in
+	// the editor log and a bare false here. The world knows its own package, so
+	// say which call gives it a name instead of asking for an impossible save.
+	const FString PackageName = World->GetOutermost()->GetName();
+	if (!FPackageName::DoesPackageExist(PackageName))
+	{
+		return MCPError(FString::Printf(
+			TEXT("The current level '%s' has never been saved, so it has no file to save to and this action cannot ")
+			TEXT("give it one. Write it to a path first with level(create, levelPath=\"/Game/Maps/<Name>\"), which ")
+			TEXT("creates and saves the map, or level(save) to save the packages that do have files."),
+			*PackageName));
+	}
+
 	bool bSuccess = LevelEditorSubsystem->SaveCurrentLevel();
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
@@ -2135,6 +2733,14 @@ TSharedPtr<FJsonValue> FEditorHandlers::SaveCurrentLevel(const TSharedPtr<FJsonO
 	{
 		Result->SetStringField(TEXT("message"), TEXT("Current level saved"));
 	}
+	// SaveCurrentLevel reports only whether the save ran; it does not say
+	// whether the map was dirty, so this is the honest granularity available.
+	Result->SetBoolField(TEXT("changed"), bSuccess);
+	// No rollback: the previous .umap on disk was overwritten and is not held
+	// anywhere the bridge can reach.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Saving overwrites the map file and the bytes it replaced are gone. Nothing un-saves a level. Recover from source control if the write was wrong."));
 
 	return MCPResult(Result);
 }
@@ -2161,16 +2767,28 @@ TSharedPtr<FJsonValue> FEditorHandlers::OpenAsset(const TSharedPtr<FJsonObject>&
 		return MCPError(TEXT("AssetEditorSubsystem not available"));
 	}
 
+	// Asked before opening: OpenEditorForAsset focuses an editor that is already
+	// up and returns true either way, so this is the only point at which
+	// "was it already open" is answerable.
+	const bool bAlreadyOpen = AssetEditorSubsystem->FindEditorForAsset(Asset, /*bFocusIfOpen=*/false) != nullptr;
 	bool bOpened = AssetEditorSubsystem->OpenEditorForAsset(Asset);
 
 	TSharedPtr<FJsonObject> Result = MakeShared<FJsonObject>();
 	Result->SetStringField(TEXT("assetPath"), AssetPath);
 	Result->SetStringField(TEXT("assetClass"), Asset->GetClass()->GetName());
 	Result->SetBoolField(TEXT("success"), bOpened);
+	Result->SetBoolField(TEXT("alreadyOpen"), bAlreadyOpen);
+	Result->SetBoolField(TEXT("changed"), bOpened && !bAlreadyOpen);
 	if (!bOpened)
 	{
 		Result->SetStringField(TEXT("error"), FString::Printf(TEXT("Failed to open editor for '%s' (%s)"), *AssetPath, *Asset->GetClass()->GetName()));
 	}
+	// No rollback: nothing in the bridge closes an asset editor. close_sequence
+	// is the one exception and it only handles Level Sequences, so naming it
+	// here would fail for every other asset class.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("No bridge call closes an asset editor for an arbitrary asset, so an opened editor cannot be put away again. Opening one writes no asset data; editor(close_sequence) is available when the asset is a Level Sequence."));
 
 	return MCPResult(Result);
 }
@@ -2203,6 +2821,19 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunStatCommand(const TSharedPtr<FJsonObj
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("command"), Command);
+	// The command was dispatched. Most stat commands toggle rather than set, so
+	// the overlay's state after this depends on what it was before, and Exec
+	// reports nothing back that this handler could compare.
+	Result->SetBoolField(TEXT("changed"), true);
+	// No rollback. A stat command toggles, so its inverse is the state the
+	// overlay was in beforehand, and that was not captured: nothing here reads
+	// which stats were enabled before the Exec. Re-running the same command is
+	// an inverse only when it happens to be a plain toggle and the stat was off
+	// to begin with, which is a guess rather than a rollback, and "stat none"
+	// has no inverse at all.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Stat commands toggle rather than set, and the overlay state before this call was not captured, so there is no value to restore. Re-running the same command would be a guess, not an inverse, and 'stat none' has no inverse at all."));
 	return MCPResult(Result);
 }
 
@@ -2222,6 +2853,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetScalability(const TSharedPtr<FJsonObj
 	// group in-editor. Drive the Scalability system directly so the cached
 	// quality levels actually take effect, then persist them.
 	Scalability::FQualityLevels QL = Scalability::GetQualityLevels();
+	// Read the group level being replaced before writing. GetSingleQualityLevel
+	// answers -1 when the groups do not all agree, which is exactly the case
+	// this handler cannot write back: it only takes one name for all of them.
+	const int32 PreviousSingleLevel = QL.GetSingleQualityLevel();
 	QL.SetFromSingleQualityLevel(Idx);
 	Scalability::SetQualityLevels(QL, /*bForce=*/true);
 	Scalability::SaveState(GGameUserSettingsIni);
@@ -2243,6 +2878,29 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetScalability(const TSharedPtr<FJsonObj
 	Result->SetStringField(TEXT("level"), Level);
 	Result->SetNumberField(TEXT("qualityLevel"), Idx);
 	Result->SetObjectField(TEXT("appliedLevels"), Levels);
+	Result->SetNumberField(TEXT("previousQualityLevel"), PreviousSingleLevel);
+	Result->SetBoolField(TEXT("changed"), PreviousSingleLevel != Idx);
+
+	// Self-inverse: the same handler with the group level this call replaced.
+	// Only when every group agreed beforehand, because that is the only state
+	// a single `level` name can put back.
+	static const TCHAR* const LevelNames[] = { TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Epic"), TEXT("Cinematic") };
+	if (PreviousSingleLevel >= 0 && PreviousSingleLevel < static_cast<int32>(UE_ARRAY_COUNT(LevelNames)))
+	{
+		Result->SetStringField(TEXT("previousLevel"), LevelNames[PreviousSingleLevel]);
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetStringField(TEXT("level"), LevelNames[PreviousSingleLevel]);
+		MCPSetRollback(Result, TEXT("set_scalability"), Payload);
+		Result->SetBoolField(TEXT("rollbackLossy"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Every quality group was at the same level before this call, so replaying that level restores all of them, and SaveState persists the restore the same way the write was persisted."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("The quality groups did not all sit at one level before this call (GetSingleQualityLevel reported custom), and this handler takes a single level name that writes every group. There is no value it could be given that restores the mixed state, so no rollback is offered."));
+	}
 	return MCPResult(Result);
 }
 
@@ -2295,6 +2953,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetCVars(const TSharedPtr<FJsonObject>& 
 	IConsoleManager& CM = IConsoleManager::Get();
 	TArray<TSharedPtr<FJsonValue>> Applied;
 	TArray<TSharedPtr<FJsonValue>> NotFound;
+	// The values being replaced, in the shape this handler takes back: the
+	// inverse of a cvar write is its previous value, read before the write.
+	TArray<TSharedPtr<FJsonValue>> InversePairs;
+	int32 ValuesActuallyChanged = 0;
 	for (const TPair<FString, FString>& Req : Requests)
 	{
 		IConsoleVariable* CVar = CM.FindConsoleVariable(*Req.Key);
@@ -2305,28 +2967,76 @@ TSharedPtr<FJsonValue> FEditorHandlers::SetCVars(const TSharedPtr<FJsonObject>& 
 		}
 		const FString OldValue = CVar->GetString();
 		CVar->Set(*Req.Value, ECVF_SetByConsole);
+		const FString NewValue = CVar->GetString();
+		if (NewValue != OldValue) ++ValuesActuallyChanged;
 		TSharedPtr<FJsonObject> Row = MakeShared<FJsonObject>();
 		Row->SetStringField(TEXT("name"), Req.Key);
 		Row->SetStringField(TEXT("oldValue"), OldValue);
-		Row->SetStringField(TEXT("newValue"), CVar->GetString());
+		Row->SetStringField(TEXT("newValue"), NewValue);
 		Applied.Add(MakeShared<FJsonValueObject>(Row));
+
+		TSharedPtr<FJsonObject> Inverse = MakeShared<FJsonObject>();
+		Inverse->SetStringField(TEXT("name"), Req.Key);
+		Inverse->SetStringField(TEXT("value"), OldValue);
+		InversePairs.Add(MakeShared<FJsonValueObject>(Inverse));
 	}
 
 	auto Result = MCPSuccess();
 	Result->SetArrayField(TEXT("applied"), Applied);
 	Result->SetNumberField(TEXT("appliedCount"), Applied.Num());
 	if (NotFound.Num() > 0) Result->SetArrayField(TEXT("notFound"), NotFound);
+	// A write of the value a cvar already held is a no-op, and a request that
+	// found no cvar wrote nothing at all.
+	Result->SetNumberField(TEXT("valuesChanged"), ValuesActuallyChanged);
+	Result->SetBoolField(TEXT("changed"), ValuesActuallyChanged > 0);
+
+	if (InversePairs.Num() > 0)
+	{
+		// Self-inverse: the same handler with each cvar's previous value, in the
+		// array form it accepts. Only the cvars that were actually found are
+		// listed; the ones in notFound were never written.
+		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+		Payload->SetArrayField(TEXT("cvars"), InversePairs);
+		MCPSetRollback(Result, TEXT("set_cvars"), Payload);
+		// The value comes back; the priority it came back at does not. Both the
+		// write and the rollback go in at ECVF_SetByConsole, so a cvar that was
+		// last set by a lower-priority source (a config file, a scalability
+		// group, a device profile) keeps the console priority afterwards and
+		// stops accepting writes from that source.
+		Result->SetBoolField(TEXT("rollbackLossy"), true);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("Restores each cvar's previous string value, but at SetByConsole priority rather than the priority it originally held. A variable that had been set by a config file, a scalability group or a device profile keeps the console priority afterwards and will ignore later writes from those sources until the editor restarts."));
+	}
+	else
+	{
+		Result->SetBoolField(TEXT("rollbackPossible"), false);
+		Result->SetStringField(TEXT("rollbackNote"),
+			TEXT("No requested console variable exists in this build, so nothing was written and there is nothing to restore."));
+	}
 	return MCPResult(Result);
 }
 TSharedPtr<FJsonValue> FEditorHandlers::ListCrashes(const TSharedPtr<FJsonObject>& Params)
 {
 	FString CrashesDir = FPaths::ProjectSavedDir() / TEXT("Crashes");
 
-	TArray<TSharedPtr<FJsonValue>> CrashArray;
+	// T3: paged. A project that has been crashing accumulates hundreds of
+	// folders, each carrying its own file listing.
+	MCPPagination::FPageRequest Page;
+	if (auto Err = MCPPagination::ReadPageRequest(
+			Params, TEXT("list_crashes"), /*DefaultLimit*/ 50, /*MaxLimit*/ 500, Page))
+	{
+		return Err;
+	}
+
+	TArray<MCPPagination::FPageRow> Rows;
 	IFileManager& FileManager = IFileManager::Get();
 
 	TArray<FString> CrashFolders;
 	FileManager.FindFiles(CrashFolders, *(CrashesDir / TEXT("*")), false, true);
+	// FindFiles returns whatever order the filesystem enumerates in, which is
+	// not a contract, so the folders are sorted before paging. Crash folder
+	// names carry their timestamp, so this is also chronological.
+	CrashFolders.Sort();
 
 	for (const FString& Folder : CrashFolders)
 	{
@@ -2349,13 +3059,15 @@ TSharedPtr<FJsonValue> FEditorHandlers::ListCrashes(const TSharedPtr<FJsonObject
 			FileArray.Add(MakeShared<FJsonValueString>(File));
 		}
 		CrashObj->SetArrayField(TEXT("files"), FileArray);
-		CrashArray.Add(MakeShared<FJsonValueObject>(CrashObj));
+		// The folder name is the page anchor: unique within Saved/Crashes, and
+		// unchanged while the folder is on disk.
+		Rows.Add({ Folder, MakeShared<FJsonValueObject>(CrashObj) });
 	}
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("crashesDir"), CrashesDir);
-	Result->SetNumberField(TEXT("crashCount"), CrashArray.Num());
-	Result->SetArrayField(TEXT("crashes"), CrashArray);
+	MCPPagination::EmitPage(Page, Rows, TEXT("crashes"), Result);
+	Result->SetNumberField(TEXT("crashCount"), Result->GetNumberField(TEXT("count")));
 	return MCPResult(Result);
 }
 
@@ -2452,8 +3164,18 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScenePng(const TSharedPtr<FJsonOb
 	UWorld* World = ResolveWorldFromParams(Params, *WorldScope);
 	if (!World) return MCPError(FString::Printf(TEXT("World not available for scope '%s'"), *WorldScope));
 
-	FString OutputPath;
-	if (auto Err = RequireString(Params, TEXT("outputPath"), OutputPath)) return Err;
+	// #966: capture_screenshot names this parameter `filename` and this action
+	// named it `outputPath`, for the same thing, so passing one to the other
+	// failed on a call that was otherwise correct. Both are accepted by both.
+	FString OutputPath = OptionalString(Params, TEXT("outputPath"));
+	if (OutputPath.IsEmpty())
+	{
+		OutputPath = OptionalString(Params, TEXT("filename"));
+	}
+	if (OutputPath.IsEmpty())
+	{
+		return MCPError(TEXT("Missing 'outputPath' (also accepted as 'filename'): where to write the PNG"));
+	}
 
 	// Resolution
 	int32 Width = OptionalInt(Params, TEXT("width"), 1280);
@@ -2469,10 +3191,18 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScenePng(const TSharedPtr<FJsonOb
 	// #599: focusActorLabel frames the capture on a specific actor by computing
 	// a camera position from the actor's bounds and looking at its center.
 	const FString FocusLabel = OptionalString(Params, TEXT("focusActorLabel"));
-	if (!FocusLabel.IsEmpty())
+	const FString FocusPath = OptionalString(Params, TEXT("focusActorPath"));
+	if (!FocusLabel.IsEmpty() || !FocusPath.IsEmpty())
 	{
-		AActor* Focus = FindActorByLabelNameOrPath(World, FocusLabel);
-		if (!Focus) return MCPError(FString::Printf(TEXT("focusActorLabel not found: %s"), *FocusLabel));
+		// #983: framing on the wrong copy of a duplicated label is a capture
+		// that quietly shows somewhere else entirely.
+		FMCPActorSelector FocusSel;
+		FocusSel.LabelKey = TEXT("focusActorLabel");
+		FocusSel.PathKey = TEXT("focusActorPath");
+		FocusSel.Match = EMCPActorMatch::LabelNameOrPath;
+		TSharedPtr<FJsonValue> FocusErr;
+		AActor* Focus = MCPResolveActor(World, Params, FocusErr, FocusSel);
+		if (!Focus) return FocusErr;
 		FVector Origin, Extent;
 		Focus->GetActorBounds(false, Origin, Extent);
 		const double Radius = FMath::Max(Extent.Size(), 50.0);
@@ -2485,27 +3215,69 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScenePng(const TSharedPtr<FJsonOb
 		Rotation = (Origin - Location).Rotation();
 	}
 
-	// Find or spawn the reusable capture actor.
+	// #966: the capture actor used to be spawned once and LEFT IN THE LEVEL.
+	// It is a level actor, so it was saved into the map and committed to source
+	// control as though somebody had authored it, and list_dirty_packages
+	// reported nothing while it sat there, so the usual "did I change
+	// anything" check missed it entirely. A capture must leave the level
+	// exactly as it found it.
+	//
+	// Two halves. First, sweep any debris earlier builds left behind, so a
+	// project that already has one is cleaned by the next capture rather than
+	// by hand.
 	static const FString CaptureLabel = TEXT("__ClaudeSceneCapture");
-	ASceneCapture2D* CaptureActor = nullptr;
-	for (TActorIterator<ASceneCapture2D> It(World); It; ++It)
+	int32 RemovedStrayCaptures = 0;
 	{
-		if (It->GetActorLabel() == CaptureLabel)
+		TArray<ASceneCapture2D*> Strays;
+		for (TActorIterator<ASceneCapture2D> It(World); It; ++It)
 		{
-			CaptureActor = *It;
-			break;
+			if (It->GetActorLabel() == CaptureLabel)
+			{
+				Strays.Add(*It);
+			}
+		}
+		for (ASceneCapture2D* Stray : Strays)
+		{
+			// These ones ARE in the map, so their removal is a real edit and
+			// goes through Modify(): the level has to become dirty, or the
+			// debris comes straight back on the next load.
+			if (IsValid(Stray) && World->DestroyActor(Stray))
+			{
+				++RemovedStrayCaptures;
+			}
 		}
 	}
-	if (!CaptureActor)
+
+	// Second, this capture's own actor: transient, outside the scene outliner,
+	// in no actor package of its own, and destroyed on every exit from here.
+	// The transient flag alone is not enough, because the debris that prompted
+	// this was visible in the outliner and in the map's actor list either way.
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.ObjectFlags |= RF_Transient;
+#if WITH_EDITOR
+	SpawnParams.bTemporaryEditorActor = true;
+	SpawnParams.bHideFromSceneOutliner = true;
+	SpawnParams.bCreateActorPackage = false;
+#endif
+	ASceneCapture2D* CaptureActor = World->SpawnActor<ASceneCapture2D>(ASceneCapture2D::StaticClass(), Location, Rotation, SpawnParams);
+	if (!CaptureActor) return MCPError(TEXT("Failed to spawn SceneCapture2D actor"));
+	CaptureActor->SetActorHiddenInGame(true);
+
+	ON_SCOPE_EXIT
 	{
-		FActorSpawnParameters SpawnParams;
-		SpawnParams.ObjectFlags |= RF_Transient;
-		CaptureActor = World->SpawnActor<ASceneCapture2D>(ASceneCapture2D::StaticClass(), Location, Rotation, SpawnParams);
-		if (!CaptureActor) return MCPError(TEXT("Failed to spawn SceneCapture2D actor"));
-		CaptureActor->SetActorLabel(CaptureLabel);
-		CaptureActor->SetActorHiddenInGame(true);
-	}
-	CaptureActor->SetActorLocationAndRotation(Location, Rotation);
+		if (IsValid(CaptureActor))
+		{
+			// Drop the render target first: the component holds the only
+			// reference keeping it alive past this call.
+			if (USceneCaptureComponent2D* Dying = CaptureActor->GetCaptureComponent2D())
+			{
+				Dying->TextureTarget = nullptr;
+			}
+			// bShouldModifyLevel=false: this actor was never part of the map,
+			// so removing it is not an edit and must not dirty the package.
+			World->DestroyActor(CaptureActor, /*bNetForce*/ false, /*bShouldModifyLevel*/ false);
+		}
+	};
 
 	USceneCaptureComponent2D* Comp = CaptureActor->GetCaptureComponent2D();
 	if (!Comp) return MCPError(TEXT("SceneCapture2D has no capture component"));
@@ -2546,6 +3318,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScenePng(const TSharedPtr<FJsonOb
 	FString OutName = FPaths::GetCleanFilename(AbsPath);
 	IFileManager::Get().MakeDirectory(*OutDir, /*Tree*/ true);
 
+	// Asked before the export, because it is the difference between creating a
+	// file and destroying whatever was at that path.
+	const bool bOverwrote = IFileManager::Get().FileExists(*AbsPath);
+
 	UKismetRenderingLibrary::ExportRenderTarget(World, RT, OutDir, OutName);
 
 	const int64 Size = IFileManager::Get().FileSize(*AbsPath);
@@ -2559,7 +3335,25 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScenePng(const TSharedPtr<FJsonOb
 	Result->SetNumberField(TEXT("width"), Width);
 	Result->SetNumberField(TEXT("height"), Height);
 	Result->SetNumberField(TEXT("sizeBytes"), (double)Size);
-	Result->SetStringField(TEXT("actorLabel"), CaptureLabel);
+	// The capture actor is gone by the time this reaches the caller, so say so
+	// rather than naming an actor they could go and look for.
+	Result->SetBoolField(TEXT("captureActorRemoved"), true);
+	if (RemovedStrayCaptures > 0)
+	{
+		Result->SetNumberField(TEXT("strayCaptureActorsRemoved"), RemovedStrayCaptures);
+	}
+	Result->SetBoolField(TEXT("overwrote"), bOverwrote);
+	// A capture always renders and writes a fresh frame, so it never finds work
+	// already done and skips it.
+	Result->SetBoolField(TEXT("changed"), true);
+	// No rollback: nothing in the bridge deletes a file from disk, so a capture
+	// cannot be taken back, and when it overwrote an existing image that image
+	// is gone as well. The transient capture actor and render target it used
+	// were already torn down, so nothing else is left to undo.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"), bOverwrote
+		? TEXT("No bridge call deletes a file from disk, and this capture replaced a file that was already at that path. Neither the new file nor the one it overwrote can be restored. Capture to a fresh path when a flow may need to roll back.")
+		: TEXT("No bridge call deletes a file from disk, so the captured image cannot be removed again. The capture actor and render target were transient and are already gone."));
 	return MCPResult(Result);
 }
 
@@ -2633,11 +3427,20 @@ namespace
 // ─── #693 run_automation_tests ──────────────────────────────────────
 // Headlessly run registered Automation tests whose name matches a filter and
 // report pass/fail + errors. Matching is preflighted before execution, and
-// latent commands run only until the fixed internal deadline.
+// latent commands get a bounded drain. A test that has not finished when its
+// latent budget runs out is abandoned and reported, never stopped mid-queue.
+//
+// #993: StopTest asserts on LatentCommands.IsEmpty() inside InternalStopTest,
+// and this handler must never call it with commands outstanding.
 TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJsonObject>& Params)
 {
 	const FString NameFilter = OptionalString(Params, TEXT("filter"));
 	const int32 MaxTests = OptionalInt(Params, TEXT("maxTests"), 50);
+	// How long one test's latent queue may take. The handler occupies the game
+	// thread for its whole run, so latent work needing real engine frames cannot
+	// make progress here however long it is given.
+	const double LatentBudgetSeconds = FMath::Clamp(
+		OptionalNumber(Params, TEXT("latentTimeoutSeconds"), 5.0), 0.0, 120.0);
 	const double TimeoutSeconds = OptionalNumber(
 		Params, TEXT("timeoutSeconds"), AutomationDefaultExecutionTimeoutSeconds);
 
@@ -2733,15 +3536,18 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 	};
 
 	TArray<TSharedPtr<FJsonValue>> Results;
-	int32 Ran = 0, Passed = 0, Failed = 0;
+	int32 Ran = 0, Passed = 0, Failed = 0, Abandoned = 0;
 	const int32 TestsToRun = FMath::Min(MaxTests, MatchedTests.Num());
 	const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
 	bool bTestInProgress = false;
 	ON_SCOPE_EXIT
 	{
-		if (bTestInProgress && GIsAutomationTesting)
+		if (bTestInProgress)
 		{
-			Framework.DequeueAllCommands();
+			if (!Framework.IsLatentCommandQueueEmpty())
+			{
+				Framework.DequeueAllCommands();
+			}
 			FAutomationTestExecutionInfo IgnoredExecutionInfo;
 			Framework.StopTest(IgnoredExecutionInfo);
 			bTestInProgress = false;
@@ -2749,10 +3555,14 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 	};
 
 	auto AddTestResult = [&](const FString& TestName, const FString& DisplayName,
-		bool bPassed, FAutomationTestExecutionInfo& ExecInfo, bool bTimedOut)
+		bool bPassed, bool bAbandoned, FAutomationTestExecutionInfo& ExecInfo, bool bTimedOut)
 	{
 		++Ran;
-		if (bPassed)
+		if (bAbandoned)
+		{
+			++Abandoned;
+		}
+		else if (bPassed)
 		{
 			++Passed;
 		}
@@ -2764,6 +3574,13 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 		TSharedPtr<FJsonObject> R = MakeShared<FJsonObject>();
 		R->SetStringField(TEXT("test"), DisplayName.IsEmpty() ? TestName : DisplayName);
 		R->SetBoolField(TEXT("passed"), bPassed);
+		R->SetBoolField(TEXT("abandoned"), bAbandoned);
+		if (bAbandoned)
+		{
+			R->SetStringField(TEXT("abandonedReason"), FString::Printf(
+				TEXT("Latent commands were still queued after %.1fs. They need engine frames, which cannot happen while this handler holds the game thread, so the test was abandoned rather than stopped mid-queue (stopping mid-queue asserts and terminates the editor). Run this one from the editor's Automation window, or with -ExecCmds=\"Automation RunTests %s\" at launch."),
+				LatentBudgetSeconds, *TestName));
+		}
 		R->SetNumberField(TEXT("errors"), ExecInfo.GetErrorTotal());
 		R->SetNumberField(TEXT("warnings"), ExecInfo.GetWarningTotal());
 		if (bTimedOut)
@@ -2804,39 +3621,70 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 		FAutomationTestExecutionInfo ExecInfo;
 		if (!GIsAutomationTesting)
 		{
-			AddTestResult(TestName, DisplayName, false, ExecInfo, false);
+			AddTestResult(TestName, DisplayName, false, false, ExecInfo, false);
 			continue;
 		}
 
 		bTestInProgress = true;
-		while (true)
+		const double DrainStartedAt = FPlatformTime::Seconds();
+		bool bLatentCommandsComplete = false;
+		while (!bLatentCommandsComplete)
 		{
 			if (FPlatformTime::Seconds() >= Deadline)
 			{
 				bTimedOut = true;
 				break;
 			}
-			if (Framework.ExecuteLatentCommands())
+
+			bLatentCommandsComplete = Framework.ExecuteLatentCommands();
+			if (FPlatformTime::Seconds() >= Deadline)
+			{
+				bTimedOut = true;
+				break;
+			}
+			if (bLatentCommandsComplete ||
+				(FPlatformTime::Seconds() - DrainStartedAt) >= LatentBudgetSeconds)
 			{
 				break;
 			}
-			FPlatformProcess::Sleep(0.0f);
+
+			Framework.ExecuteNetworkCommands();
+			FPlatformProcess::Sleep(0.001f);
 		}
 
 		if (bTimedOut)
 		{
-			Framework.DequeueAllCommands();
+			if (!Framework.IsLatentCommandQueueEmpty())
+			{
+				Framework.DequeueAllCommands();
+			}
 			Framework.StopTest(ExecInfo);
 			bTestInProgress = false;
 			bCancelled = true;
 			TimedOutTest = DisplayName.IsEmpty() ? TestName : DisplayName;
-			AddTestResult(TestName, DisplayName, false, ExecInfo, true);
+			AddTestResult(TestName, DisplayName, false, false, ExecInfo, true);
+			if (GEditor && (GEditor->PlayWorld != nullptr || GEditor->bIsSimulatingInEditor))
+			{
+				GEditor->RequestEndPlayMap();
+			}
 			break;
 		}
 
-		const bool bPassed = Framework.StopTest(ExecInfo);
+		const bool bAbandoned = !Framework.IsLatentCommandQueueEmpty();
+		if (bAbandoned)
+		{
+			Framework.DequeueAllCommands();
+		}
+
+		const bool bPassed = Framework.StopTest(ExecInfo) && !bAbandoned;
 		bTestInProgress = false;
-		AddTestResult(TestName, DisplayName, bPassed, ExecInfo, false);
+		AddTestResult(TestName, DisplayName, bPassed, bAbandoned, ExecInfo, false);
+		// An abandoned test may have left PIE running, and leaving it up would
+		// silently change what every later call in this session sees.
+		if (bAbandoned && GEditor && (GEditor->PlayWorld != nullptr || GEditor->bIsSimulatingInEditor))
+		{
+			GEditor->RequestEndPlayMap();
+		}
 	}
 
 	if (bTimedOut)
@@ -2851,6 +3699,8 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 		Result->SetNumberField(TEXT("ran"), Ran);
 		Result->SetNumberField(TEXT("passed"), Passed);
 		Result->SetNumberField(TEXT("failed"), Failed);
+		Result->SetNumberField(TEXT("abandoned"), Abandoned);
+		Result->SetNumberField(TEXT("latentTimeoutSeconds"), LatentBudgetSeconds);
 		Result->SetArrayField(TEXT("results"), Results);
 		Result->SetBoolField(TEXT("timedOut"), true);
 		Result->SetBoolField(TEXT("cancelled"), bCancelled);
@@ -2870,8 +3720,26 @@ TSharedPtr<FJsonValue> FEditorHandlers::RunAutomationTests(const TSharedPtr<FJso
 	Result->SetNumberField(TEXT("ran"), Ran);
 	Result->SetNumberField(TEXT("passed"), Passed);
 	Result->SetNumberField(TEXT("failed"), Failed);
+	Result->SetNumberField(TEXT("abandoned"), Abandoned);
+	Result->SetNumberField(TEXT("latentTimeoutSeconds"), LatentBudgetSeconds);
+	if (Abandoned > 0)
+	{
+		Result->SetStringField(TEXT("warning"), FString::Printf(
+			TEXT("%d test(s) were abandoned with latent commands still queued. They need engine frames, and this handler holds the game thread for its whole run, so it cannot supply any. Raising latentTimeoutSeconds helps a test that only polls; a test that starts PIE needs the editor's Automation window or -ExecCmds=\"Automation RunTests <name>\" at launch. Nothing was stopped mid-queue, which is what used to terminate the editor (#993)."),
+			Abandoned));
+	}
 	Result->SetArrayField(TEXT("results"), Results);
 	Result->SetBoolField(TEXT("timedOut"), false);
 	Result->SetBoolField(TEXT("idle"), !GIsAutomationTesting);
+	// A filter that matched nothing ran no test code at all. Past that, what a
+	// test wrote is the test's business: this handler observes pass/fail, not
+	// a diff of the project.
+	Result->SetBoolField(TEXT("changed"), Ran > 0);
+	// No rollback. A test can spawn actors, write assets, start PIE and leave
+	// state behind (an abandoned one demonstrably does), and none of that was
+	// captured before the run. Re-running is not an inverse.
+	Result->SetBoolField(TEXT("rollbackPossible"), false);
+	Result->SetStringField(TEXT("rollbackNote"),
+		TEXT("Automation tests run arbitrary engine and project code, nothing was captured before the run, and re-running them is not an inverse. A test that leaves state behind has to clean up after itself; abandoned tests are reported so that case is visible."));
 	return MCPResult(Result);
 }
