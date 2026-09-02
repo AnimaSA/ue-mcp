@@ -223,6 +223,11 @@ const EFFECT = `${PACKAGE}/GE_LiveProbe`;
 const ATTR_SET = `${PACKAGE}/AS_LiveProbe`;
 const CUE_TAG = "GameplayCue.MCPLive.Probe";
 const NON_CUE_TAG = "MCPLive.NotACue";
+const TARGET_TAG_EFFECT = `${PACKAGE}/GE_TargetTagProbe`;
+const TARGET_TAG_PARENT = `${PACKAGE}/GE_TargetTagParent`;
+const TARGET_TAG_CHILD = `${PACKAGE}/GE_TargetTagChild`;
+const TARGET_TAG = "MCPLive.TargetTag";
+const INHERITED_TARGET_TAG = "MCPLive.InheritedTargetTag";
 
 interface CallFailure { success: boolean; error?: string }
 
@@ -360,6 +365,212 @@ describe("send_ability_input", () => {
     expect(body.error).toContain("cancel");
   });
 });
+describe("GameplayEffect target-tag authoring", () => {
+  beforeAll(async () => {
+    await call("reflection", { action: "create_tag", tag: TARGET_TAG, comment: "ue-mcp live test" });
+    await call("reflection", { action: "create_tag", tag: INHERITED_TARGET_TAG, comment: "ue-mcp live test" });
+
+    await call("gas", { action: "create_effect", name: "GE_TargetTagProbe", packagePath: PACKAGE });
+    await call("gas", { action: "create_effect", name: "GE_TargetTagParent", packagePath: PACKAGE });
+    for (const effectPath of [TARGET_TAG_EFFECT, TARGET_TAG_PARENT]) {
+      await call("asset", {
+        action: "set_property",
+        assetPath: effectPath,
+        propertyName: "DurationPolicy",
+        value: "Infinite",
+      });
+    }
+
+    await call("gas", {
+      action: "set_effect_target_tags",
+      effectPath: TARGET_TAG_PARENT,
+      addedTags: [INHERITED_TARGET_TAG],
+      removedTags: [],
+    });
+    await call("blueprint", {
+      action: "create",
+      assetPath: TARGET_TAG_CHILD,
+      parentClass: `${TARGET_TAG_PARENT}.GE_TargetTagParent_C`,
+    });
+  }, 300_000);
+
+  it("rejects unknown tags atomically before creating a component", async () => {
+    const rejected = resultJson<CallFailure>(await call("gas", {
+      action: "set_effect_target_tags",
+      effectPath: TARGET_TAG_EFFECT,
+      addedTags: [TARGET_TAG, "MCPLive.TargetTag.NotRegistered"],
+      removedTags: [],
+    }));
+    expect(rejected.success).toBe(false);
+    expect(rejected.error).toContain("not a registered gameplay tag");
+
+    const unchanged = resultJson<{
+      unchanged: boolean; createdComponent: boolean; componentCount: number;
+      addedTags: string[]; removedTags: string[];
+    }>(await call("gas", {
+      action: "modify_effect_target_tags",
+      effectPath: TARGET_TAG_EFFECT,
+      changes: [{ tag: TARGET_TAG, state: "inherited" }],
+    }));
+    expect(unchanged.unchanged).toBe(true);
+    expect(unchanged.createdComponent).toBe(false);
+    expect(unchanged.componentCount).toBe(0);
+    expect(unchanged.addedTags).toEqual([]);
+    expect(unchanged.removedTags).toEqual([]);
+  });
+
+  it("creates, persists, and idempotently replaces the exact containers", async () => {
+    const first = resultJson<{
+      createdComponent: boolean; unchanged: boolean; componentCount: number;
+      addedTags: string[]; removedTags: string[]; combinedTags: string[];
+      rollback: { method: string };
+    }>(await call("gas", {
+      action: "set_effect_target_tags",
+      effectPath: TARGET_TAG_EFFECT,
+      addedTags: [TARGET_TAG],
+      removedTags: [],
+    }));
+    expect(first.createdComponent).toBe(true);
+    expect(first.unchanged).toBe(false);
+    expect(first.componentCount).toBe(1);
+    expect(first.addedTags).toEqual([TARGET_TAG]);
+    expect(first.removedTags).toEqual([]);
+    expect(first.combinedTags).toContain(TARGET_TAG);
+    expect(first.rollback.method).toBe("remove_effect_target_tags_component");
+
+    const repeated = resultJson<{ unchanged: boolean; componentCount: number }>(await call("gas", {
+      action: "set_effect_target_tags",
+      effectPath: TARGET_TAG_EFFECT,
+      addedTags: [TARGET_TAG],
+      removedTags: [],
+    }));
+    expect(repeated.unchanged).toBe(true);
+    expect(repeated.componentCount).toBe(1);
+
+    await call("asset", { action: "force_reload", assetPath: TARGET_TAG_EFFECT });
+    const reloaded = resultJson<{
+      unchanged: boolean; addedTags: string[]; combinedTags: string[];
+    }>(await call("gas", {
+      action: "set_effect_target_tags",
+      effectPath: TARGET_TAG_EFFECT,
+      addedTags: [TARGET_TAG],
+      removedTags: [],
+    }));
+    expect(reloaded.unchanged).toBe(true);
+    expect(reloaded.addedTags).toEqual([TARGET_TAG]);
+    expect(reloaded.combinedTags).toContain(TARGET_TAG);
+  });
+
+  it("modifies inheritance states atomically and preserves parent contribution", async () => {
+    const blocked = resultJson<{
+      addedTags: string[]; removedTags: string[]; combinedTags: string[];
+    }>(await call("gas", {
+      action: "modify_effect_target_tags",
+      effectPath: TARGET_TAG_CHILD,
+      changes: [
+        { tag: TARGET_TAG, state: "added" },
+        { tag: INHERITED_TARGET_TAG, state: "removed" },
+      ],
+    }));
+    expect(blocked.addedTags).toContain(TARGET_TAG);
+    expect(blocked.removedTags).toContain(INHERITED_TARGET_TAG);
+    expect(blocked.combinedTags).toContain(TARGET_TAG);
+    expect(blocked.combinedTags).not.toContain(INHERITED_TARGET_TAG);
+
+    const inherited = resultJson<{
+      addedTags: string[]; removedTags: string[]; combinedTags: string[];
+    }>(await call("gas", {
+      action: "modify_effect_target_tags",
+      effectPath: TARGET_TAG_CHILD,
+      changes: [
+        { tag: TARGET_TAG, state: "inherited" },
+        { tag: INHERITED_TARGET_TAG, state: "inherited" },
+      ],
+    }));
+    expect(inherited.addedTags).not.toContain(TARGET_TAG);
+    expect(inherited.removedTags).not.toContain(INHERITED_TARGET_TAG);
+    expect(inherited.combinedTags).not.toContain(TARGET_TAG);
+    expect(inherited.combinedTags).toContain(INHERITED_TARGET_TAG);
+
+    const duplicate = resultJson<CallFailure>(await call("gas", {
+      action: "modify_effect_target_tags",
+      effectPath: TARGET_TAG_CHILD,
+      changes: [
+        { tag: TARGET_TAG, state: "added" },
+        { tag: TARGET_TAG, state: "removed" },
+      ],
+    }));
+    expect(duplicate.success).toBe(false);
+    expect(duplicate.error).toContain("duplicate");
+
+    const stillInherited = resultJson<{ unchanged: boolean; combinedTags: string[] }>(await call("gas", {
+      action: "modify_effect_target_tags",
+      effectPath: TARGET_TAG_CHILD,
+      changes: [
+        { tag: TARGET_TAG, state: "inherited" },
+        { tag: INHERITED_TARGET_TAG, state: "inherited" },
+      ],
+    }));
+    expect(stillInherited.unchanged).toBe(true);
+    expect(stillInherited.combinedTags).toContain(INHERITED_TARGET_TAG);
+  });
+
+  it("grants the runtime tag while active and removes it with the effect", async () => {
+    await call("gas", { action: "init_asc", actorLabel: ACTOR, world: "editor" });
+    const applied = resultJson<{ effectHandle: string }>(await call("gas", {
+      action: "apply_effect",
+      actorLabel: ACTOR,
+      effectClass: TARGET_TAG_EFFECT,
+      world: "editor",
+    }));
+    expect(applied.effectHandle).toBeTruthy();
+
+    const active = resultJson<{ ownedTags: string[] }>(await call("gas", {
+      action: "get_asc_state",
+      actorLabel: ACTOR,
+      world: "editor",
+    }));
+    expect(active.ownedTags).toContain(TARGET_TAG);
+
+    await call("gas", {
+      action: "remove_effect",
+      actorLabel: ACTOR,
+      effectHandle: applied.effectHandle,
+      world: "editor",
+    });
+    const removed = resultJson<{ ownedTags: string[] }>(await call("gas", {
+      action: "get_asc_state",
+      actorLabel: ACTOR,
+      world: "editor",
+    }));
+    expect(removed.ownedTags).not.toContain(TARGET_TAG);
+  });
+
+  it("removes and losslessly recreates the component through its rollback", async () => {
+    const removed = resultJson<{
+      removed: boolean; componentCount: number;
+      rollback: { method: string; payload: { addedTags: string[]; removedTags: string[]; ensureComponent: boolean } };
+    }>(await call("gas", {
+      action: "remove_effect_target_tags_component",
+      effectPath: TARGET_TAG_EFFECT,
+    }));
+    expect(removed.removed).toBe(true);
+    expect(removed.componentCount).toBe(0);
+    expect(removed.rollback.method).toBe("set_effect_target_tags");
+    expect(removed.rollback.payload.addedTags).toEqual([TARGET_TAG]);
+    expect(removed.rollback.payload.removedTags).toEqual([]);
+    expect(removed.rollback.payload.ensureComponent).toBe(true);
+
+    const restored = resultJson<{ componentCount: number; combinedTags: string[] }>(await call("gas", {
+      action: removed.rollback.method,
+      effectPath: TARGET_TAG_EFFECT,
+      ...removed.rollback.payload,
+    }));
+    expect(restored.componentCount).toBe(1);
+    expect(restored.combinedTags).toContain(TARGET_TAG);
+  });
+});
+
 
 describe("add_effect_cue", () => {
   beforeAll(async () => {

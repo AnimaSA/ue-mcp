@@ -113,6 +113,9 @@ private:
 	static TSharedPtr<FJsonValue> AddAttribute(const TSharedPtr<FJsonObject>& Params);
 	static TSharedPtr<FJsonValue> SetAbilityTags(const TSharedPtr<FJsonObject>& Params);
 	static TSharedPtr<FJsonValue> SetEffectModifier(const TSharedPtr<FJsonObject>& Params);
+	static TSharedPtr<FJsonValue> SetEffectTargetTags(const TSharedPtr<FJsonObject>& Params);
+	static TSharedPtr<FJsonValue> ModifyEffectTargetTags(const TSharedPtr<FJsonObject>& Params);
+	static TSharedPtr<FJsonValue> RemoveEffectTargetTagsComponent(const TSharedPtr<FJsonObject>& Params);
 
 	// Wire an AttributeSet (with optional init DataTable) onto a Blueprint's ASC
 	// component template via DefaultStartingData. Authoring; in GasHandlers.cpp.
