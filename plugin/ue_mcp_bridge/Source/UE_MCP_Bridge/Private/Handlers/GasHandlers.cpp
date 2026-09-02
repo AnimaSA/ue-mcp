@@ -10,6 +10,7 @@
 #include "Factories/BlueprintFactory.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/Package.h"
+#include "UObject/UnrealType.h"
 #include "Misc/PackageName.h"
 #include "UObject/SavePackage.h"
 #include "EditorScriptingUtilities/Public/EditorAssetLibrary.h"
@@ -26,6 +27,7 @@
 #include "Engine/DataTable.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectTypes.h"
+#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "ScalableFloat.h"
 #include "GameplayTagsManager.h"
 
@@ -62,6 +64,231 @@ static FGameplayAttribute FindGameplayAttributeByName(const FString& Name, FStri
 	return FGameplayAttribute();
 }
 
+static bool MCPGasTagContainersEqual(
+	const FGameplayTagContainer& Left,
+	const FGameplayTagContainer& Right)
+{
+	return Left.HasAllExact(Right) && Right.HasAllExact(Left);
+}
+
+static bool MCPGasParseStrictStringArray(
+	const TSharedPtr<FJsonObject>& Params,
+	const TCHAR* FieldName,
+	TArray<FString>& OutStrings,
+	TSharedPtr<FJsonValue>& OutError)
+{
+	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+	if (!Params.IsValid() || !Params->TryGetArrayField(FieldName, Values) || !Values)
+	{
+		OutError = MCPError(FString::Printf(
+			TEXT("%s must be a JSON array of strings"), FieldName));
+		return false;
+	}
+
+	OutStrings.Reset(Values->Num());
+	for (int32 Index = 0; Index < Values->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonValue>& Value = (*Values)[Index];
+		if (!Value.IsValid() || Value->Type != EJson::String)
+		{
+			OutError = MCPError(FString::Printf(
+				TEXT("%s[%d] must be a string"), FieldName, Index));
+			return false;
+		}
+		OutStrings.Add(Value->AsString());
+	}
+	return true;
+}
+
+static bool MCPGasResolveRegisteredGameplayTags(
+	const TCHAR* FieldName,
+	const TArray<FString>& TagStrings,
+	TArray<FGameplayTag>& OutTags,
+	TSharedPtr<FJsonValue>& OutError)
+{
+	OutTags.Reset(TagStrings.Num());
+	for (int32 Index = 0; Index < TagStrings.Num(); ++Index)
+	{
+		const FString& TagString = TagStrings[Index];
+		const FGameplayTag Tag = FGameplayTag::RequestGameplayTag(FName(*TagString), false);
+		if (!Tag.IsValid())
+		{
+			OutError = MCPError(FString::Printf(
+				TEXT("%s[%d] tag '%s' is not a registered gameplay tag"),
+				FieldName,
+				Index,
+				*TagString));
+			return false;
+		}
+		OutTags.Add(Tag);
+	}
+	return true;
+}
+
+static FInheritedTagContainer MCPGasBuildTargetTagChanges(
+	const TArray<FGameplayTag>& AddedTags,
+	const TArray<FGameplayTag>& RemovedTags)
+{
+	FInheritedTagContainer Changes;
+	for (const FGameplayTag& Tag : AddedTags)
+	{
+		Changes.Added.AddTag(Tag);
+	}
+	for (const FGameplayTag& Tag : RemovedTags)
+	{
+		Changes.Removed.AddTag(Tag);
+	}
+	return Changes;
+}
+
+static TArray<TSharedPtr<FJsonValue>> MCPGasSerializeGameplayTagContainer(
+	const FGameplayTagContainer& Container)
+{
+	TArray<TSharedPtr<FJsonValue>> Tags;
+	for (const FGameplayTag& Tag : Container)
+	{
+		Tags.Add(MakeShared<FJsonValueString>(Tag.GetTagName().ToString()));
+	}
+	return Tags;
+}
+
+static bool MCPGasEnumerateTargetTagComponents(
+	UGameplayEffect* GE,
+	TArray<UTargetTagsGameplayEffectComponent*>& OutComponents,
+	TArray<int32>& OutIndices,
+	FArrayProperty*& OutArrayProperty,
+	FObjectPropertyBase*& OutElementProperty,
+	FString& OutError)
+{
+	OutComponents.Reset();
+	OutIndices.Reset();
+	OutArrayProperty = FindFProperty<FArrayProperty>(
+		UGameplayEffect::StaticClass(),
+		TEXT("GEComponents"));
+	if (!OutArrayProperty)
+	{
+		OutError = TEXT("UGameplayEffect::GEComponents reflection property is unavailable");
+		return false;
+	}
+
+	OutElementProperty = CastField<FObjectPropertyBase>(OutArrayProperty->Inner);
+	if (!OutElementProperty)
+	{
+		OutError = TEXT("UGameplayEffect::GEComponents reflection property is not an object array");
+		return false;
+	}
+
+	FScriptArrayHelper Components(
+		OutArrayProperty,
+		OutArrayProperty->ContainerPtrToValuePtr<void>(GE));
+	for (int32 Index = 0; Index < Components.Num(); ++Index)
+	{
+		UObject* ComponentObject =
+			OutElementProperty->GetObjectPropertyValue(Components.GetRawPtr(Index));
+		if (UTargetTagsGameplayEffectComponent* TargetTags =
+			Cast<UTargetTagsGameplayEffectComponent>(ComponentObject))
+		{
+			OutComponents.Add(TargetTags);
+			OutIndices.Add(Index);
+		}
+	}
+	return true;
+}
+
+static int32 MCPGasCountTargetTagComponents(
+	UGameplayEffect* GE,
+	FString* OutError = nullptr)
+{
+	TArray<UTargetTagsGameplayEffectComponent*> Components;
+	TArray<int32> Indices;
+	FArrayProperty* ArrayProperty = nullptr;
+	FObjectPropertyBase* ElementProperty = nullptr;
+	FString Error;
+	if (!MCPGasEnumerateTargetTagComponents(
+		GE,
+		Components,
+		Indices,
+		ArrayProperty,
+		ElementProperty,
+		Error))
+	{
+		if (OutError)
+		{
+			*OutError = MoveTemp(Error);
+		}
+		return INDEX_NONE;
+	}
+	return Components.Num();
+}
+
+static UTargetTagsGameplayEffectComponent* MCPGasFindTargetTagComponent(
+	UGameplayEffect* GE,
+	FString* OutError = nullptr)
+{
+	TArray<UTargetTagsGameplayEffectComponent*> Components;
+	TArray<int32> Indices;
+	FArrayProperty* ArrayProperty = nullptr;
+	FObjectPropertyBase* ElementProperty = nullptr;
+	FString Error;
+	if (!MCPGasEnumerateTargetTagComponents(
+		GE,
+		Components,
+		Indices,
+		ArrayProperty,
+		ElementProperty,
+		Error))
+	{
+		if (OutError)
+		{
+			*OutError = MoveTemp(Error);
+		}
+		return nullptr;
+	}
+	return Components.Num() > 0 ? Components[0] : nullptr;
+}
+
+static void MCPGasSetTargetTagResultFields(
+	TSharedPtr<FJsonObject> Result,
+	const FString& EffectPath,
+	const UGameplayEffect* GE,
+	const UTargetTagsGameplayEffectComponent* Component,
+	int32 ComponentCount,
+	bool bCreatedComponent,
+	bool bUnchanged)
+{
+	FInheritedTagContainer Empty;
+	const FInheritedTagContainer* Configured = &Empty;
+	if (Component)
+	{
+		Configured = &Component->GetConfiguredTargetTagChanges();
+	}
+
+	Result->SetStringField(TEXT("effectPath"), EffectPath);
+	Result->SetArrayField(TEXT("addedTags"),
+		MCPGasSerializeGameplayTagContainer(Configured->Added));
+	Result->SetArrayField(TEXT("removedTags"),
+		MCPGasSerializeGameplayTagContainer(Configured->Removed));
+	Result->SetArrayField(TEXT("combinedTags"),
+		MCPGasSerializeGameplayTagContainer(Configured->CombinedTags));
+	Result->SetNumberField(TEXT("componentCount"), ComponentCount);
+	Result->SetBoolField(TEXT("createdComponent"), bCreatedComponent);
+	Result->SetBoolField(TEXT("unchanged"), bUnchanged);
+}
+
+static TSharedPtr<FJsonObject> MCPGasMakeTargetTagSetPayload(
+	const FString& EffectPath,
+	const FInheritedTagContainer& Previous)
+{
+	TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
+	Payload->SetStringField(TEXT("effectPath"), EffectPath);
+	Payload->SetArrayField(TEXT("addedTags"),
+		MCPGasSerializeGameplayTagContainer(Previous.Added));
+	Payload->SetArrayField(TEXT("removedTags"),
+		MCPGasSerializeGameplayTagContainer(Previous.Removed));
+	return Payload;
+}
+
+
 void FGasHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 {
 	Registry.RegisterHandler(TEXT("create_gameplay_effect"), &CreateGameplayEffect);
@@ -73,6 +300,9 @@ void FGasHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("add_attribute"), &AddAttribute);
 	Registry.RegisterHandler(TEXT("set_ability_tags"), &SetAbilityTags);
 	Registry.RegisterHandler(TEXT("set_effect_modifier"), &SetEffectModifier);
+	Registry.RegisterHandler(TEXT("set_effect_target_tags"), &SetEffectTargetTags);
+	Registry.RegisterHandler(TEXT("modify_effect_target_tags"), &ModifyEffectTargetTags);
+	Registry.RegisterHandler(TEXT("remove_effect_target_tags_component"), &RemoveEffectTargetTagsComponent);
 	Registry.RegisterHandler(TEXT("set_asc_defaults"), &SetAscDefaults);
 	Registry.RegisterHandler(TEXT("apply_effect"), &ApplyEffect);
 	Registry.RegisterHandler(TEXT("remove_effect"), &RemoveEffect);
@@ -640,6 +870,536 @@ TSharedPtr<FJsonValue> FGasHandlers::SetEffectModifier(const TSharedPtr<FJsonObj
 					   "the previous magnitude cannot be expressed as an inverse call. Read the effect's Modifiers "
 					   "with asset(get_property) before overwriting one of those.")));
 	}
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FGasHandlers::SetEffectTargetTags(const TSharedPtr<FJsonObject>& Params)
+{
+	FString EffectPath;
+	if (auto Err = RequireString(Params, TEXT("effectPath"), EffectPath)) return Err;
+	const bool bEnsureComponent = OptionalBool(Params, TEXT("ensureComponent"), false);
+
+	TArray<FString> AddedTagStrings;
+	TArray<FString> RemovedTagStrings;
+	TSharedPtr<FJsonValue> ParseError;
+	if (!MCPGasParseStrictStringArray(Params, TEXT("addedTags"), AddedTagStrings, ParseError))
+	{
+		return ParseError;
+	}
+	if (!MCPGasParseStrictStringArray(Params, TEXT("removedTags"), RemovedTagStrings, ParseError))
+	{
+		return ParseError;
+	}
+
+	TArray<FGameplayTag> AddedTags;
+	TArray<FGameplayTag> RemovedTags;
+	if (!MCPGasResolveRegisteredGameplayTags(TEXT("addedTags"), AddedTagStrings, AddedTags, ParseError))
+	{
+		return ParseError;
+	}
+	if (!MCPGasResolveRegisteredGameplayTags(TEXT("removedTags"), RemovedTagStrings, RemovedTags, ParseError))
+	{
+		return ParseError;
+	}
+
+	for (int32 AddedIndex = 0; AddedIndex < AddedTags.Num(); ++AddedIndex)
+	{
+		for (int32 RemovedIndex = 0; RemovedIndex < RemovedTags.Num(); ++RemovedIndex)
+		{
+			if (AddedTags[AddedIndex] == RemovedTags[RemovedIndex])
+			{
+				return MCPError(FString::Printf(
+					TEXT("addedTags[%d] tag '%s' also appears in removedTags[%d]; a tag cannot be both added and removed"),
+					AddedIndex,
+					*AddedTags[AddedIndex].GetTagName().ToString(),
+					RemovedIndex));
+			}
+		}
+	}
+
+	TSharedPtr<FJsonValue> CdoError;
+	UGameplayEffect* GE = LoadBlueprintCDO<UGameplayEffect>(EffectPath, CdoError);
+	if (!GE) return CdoError;
+	FString ComponentError;
+	const int32 ExistingComponentCount =
+		MCPGasCountTargetTagComponents(GE, &ComponentError);
+	if (ExistingComponentCount == INDEX_NONE)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s': %s"),
+			*EffectPath,
+			*ComponentError));
+	}
+	if (ExistingComponentCount > 1)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' has %d target-tag components; set_effect_target_tags requires an unambiguous component"),
+			*EffectPath,
+			ExistingComponentCount));
+	}
+
+	FString FindComponentError;
+	UTargetTagsGameplayEffectComponent* ExistingComponent =
+		MCPGasFindTargetTagComponent(GE, &FindComponentError);
+	if (!FindComponentError.IsEmpty())
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s': %s"),
+			*EffectPath,
+			*FindComponentError));
+	}
+	FInheritedTagContainer Previous;
+	if (ExistingComponent)
+	{
+		Previous = ExistingComponent->GetConfiguredTargetTagChanges();
+	}
+	const FInheritedTagContainer Prospective =
+		MCPGasBuildTargetTagChanges(AddedTags, RemovedTags);
+
+	if (GE->DurationPolicy == EGameplayEffectDurationType::Instant
+		&& !Prospective.Added.IsEmpty())
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' targets an Instant GameplayEffect with non-empty Added target tags; "
+				 "target tags cannot be granted by an Instant GameplayEffect. DurationPolicy must be "
+				 "HasDuration or Infinite when Added target tags are authored."),
+			*EffectPath));
+	}
+	if (!ExistingComponent
+		&& !bEnsureComponent
+		&& Prospective.Added.IsEmpty()
+		&& Prospective.Removed.IsEmpty())
+	{
+		TSharedPtr<FJsonObject> Result = MCPSuccess();
+		Result->SetBoolField(TEXT("updated"), false);
+		MCPGasSetTargetTagResultFields(
+			Result,
+			EffectPath,
+			GE,
+			nullptr,
+			0,
+			false,
+			true);
+		MCPSetNoRollback(
+			Result,
+			TEXT("No target-tag component existed and both requested containers were empty, so nothing was changed."));
+		return MCPResult(Result);
+	}
+
+	const bool bUnchanged = ExistingComponent
+		&& MCPGasTagContainersEqual(Previous.Added, Prospective.Added)
+		&& MCPGasTagContainersEqual(Previous.Removed, Prospective.Removed);
+	if (bUnchanged)
+	{
+		TSharedPtr<FJsonObject> Result = MCPSuccess();
+		Result->SetBoolField(TEXT("updated"), false);
+		MCPGasSetTargetTagResultFields(
+			Result,
+			EffectPath,
+			GE,
+			ExistingComponent,
+			ExistingComponentCount,
+			false,
+			true);
+		MCPSetNoRollback(
+			Result,
+			TEXT("The GameplayEffect already has exactly the requested target-tag configuration, so nothing was changed."));
+		return MCPResult(Result);
+	}
+
+	GE->Modify();
+	UTargetTagsGameplayEffectComponent* Component = ExistingComponent;
+	bool bCreatedComponent = false;
+	if (!Component)
+	{
+		Component = &GE->FindOrAddComponent<UTargetTagsGameplayEffectComponent>();
+		bCreatedComponent = true;
+	}
+	Component->Modify();
+	Component->SetAndApplyTargetTagChanges(Prospective);
+	GE->OnGameplayEffectChanged();
+	GE->MarkPackageDirty();
+	SaveAssetPackage(GE);
+
+	TSharedPtr<FJsonObject> Result = MCPSuccess();
+	MCPSetUpdated(Result);
+	MCPGasSetTargetTagResultFields(
+		Result,
+		EffectPath,
+		GE,
+		Component,
+		ExistingComponentCount + (bCreatedComponent ? 1 : 0),
+		bCreatedComponent,
+		false);
+
+	if (bCreatedComponent)
+	{
+		TSharedPtr<FJsonObject> RollbackPayload = MakeShared<FJsonObject>();
+		RollbackPayload->SetStringField(TEXT("effectPath"), EffectPath);
+		MCPSetRollback(
+			Result,
+			TEXT("remove_effect_target_tags_component"),
+			RollbackPayload);
+	}
+	else
+	{
+		MCPSetRollback(
+			Result,
+			TEXT("set_effect_target_tags"),
+			MCPGasMakeTargetTagSetPayload(EffectPath, Previous));
+	}
+	Result->SetBoolField(TEXT("rollbackLossy"), false);
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FGasHandlers::ModifyEffectTargetTags(const TSharedPtr<FJsonObject>& Params)
+{
+	FString EffectPath;
+	if (auto Err = RequireString(Params, TEXT("effectPath"), EffectPath)) return Err;
+
+	const TArray<TSharedPtr<FJsonValue>>* ChangeValues = nullptr;
+	if (!Params.IsValid()
+		|| !Params->TryGetArrayField(TEXT("changes"), ChangeValues)
+		|| !ChangeValues
+		|| ChangeValues->Num() == 0)
+	{
+		return MCPError(
+			TEXT("changes must be a non-empty array of objects with non-empty tag and state "
+				 "(added | removed | inherited)"));
+	}
+
+	struct FParsedTargetTagChange
+	{
+		FGameplayTag Tag;
+		FString State;
+	};
+
+	TArray<FParsedTargetTagChange> Changes;
+	Changes.Reserve(ChangeValues->Num());
+	TSet<FName> SeenTagNames;
+	for (int32 Index = 0; Index < ChangeValues->Num(); ++Index)
+	{
+		const TSharedPtr<FJsonValue>& Value = (*ChangeValues)[Index];
+		if (!Value.IsValid() || Value->Type != EJson::Object)
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d] must be an object with non-empty string tag and state"),
+				Index));
+		}
+
+		const TSharedPtr<FJsonObject> ChangeObject = Value->AsObject();
+		if (!ChangeObject.IsValid())
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d] must be an object with non-empty string tag and state"),
+				Index));
+		}
+
+		FString TagString;
+		if (!ChangeObject->TryGetStringField(TEXT("tag"), TagString) || TagString.IsEmpty())
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d].tag must be a non-empty string"),
+				Index));
+		}
+
+		const FGameplayTag Tag =
+			FGameplayTag::RequestGameplayTag(FName(*TagString), false);
+		if (!Tag.IsValid())
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d].tag '%s' is not a registered gameplay tag"),
+				Index,
+				*TagString));
+		}
+
+		FString State;
+		if (!ChangeObject->TryGetStringField(TEXT("state"), State) || State.IsEmpty())
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d].state must be one of 'added', 'removed' or 'inherited'"),
+				Index));
+		}
+		if (State != TEXT("added")
+			&& State != TEXT("removed")
+			&& State != TEXT("inherited"))
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d].state '%s' must be one of 'added', 'removed' or 'inherited'"),
+				Index,
+				*State));
+		}
+
+		const FName CanonicalTagName = Tag.GetTagName();
+		if (SeenTagNames.Contains(CanonicalTagName))
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes[%d].tag '%s' duplicates an earlier change for the same registered gameplay tag"),
+				Index,
+				*Tag.GetTagName().ToString()));
+		}
+		SeenTagNames.Add(CanonicalTagName);
+
+		FParsedTargetTagChange& Parsed = Changes.AddDefaulted_GetRef();
+		Parsed.Tag = Tag;
+		Parsed.State = MoveTemp(State);
+	}
+
+	TSharedPtr<FJsonValue> CdoError;
+	UGameplayEffect* GE = LoadBlueprintCDO<UGameplayEffect>(EffectPath, CdoError);
+	if (!GE) return CdoError;
+	FString ComponentError;
+	const int32 ExistingComponentCount =
+		MCPGasCountTargetTagComponents(GE, &ComponentError);
+	if (ExistingComponentCount == INDEX_NONE)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s': %s"),
+			*EffectPath,
+			*ComponentError));
+	}
+	if (ExistingComponentCount > 1)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' has %d target-tag components; modify_effect_target_tags requires an unambiguous component"),
+			*EffectPath,
+			ExistingComponentCount));
+	}
+
+	FString FindComponentError;
+	UTargetTagsGameplayEffectComponent* ExistingComponent =
+		MCPGasFindTargetTagComponent(GE, &FindComponentError);
+	if (!FindComponentError.IsEmpty())
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s': %s"),
+			*EffectPath,
+			*FindComponentError));
+	}
+	FInheritedTagContainer Previous;
+	if (ExistingComponent)
+	{
+		Previous = ExistingComponent->GetConfiguredTargetTagChanges();
+	}
+	FInheritedTagContainer Prospective = Previous;
+	for (const FParsedTargetTagChange& Change : Changes)
+	{
+		if (Change.State == TEXT("added"))
+		{
+			Prospective.Added.AddTag(Change.Tag);
+			Prospective.Removed.RemoveTag(Change.Tag);
+		}
+		else if (Change.State == TEXT("removed"))
+		{
+			Prospective.Removed.AddTag(Change.Tag);
+			Prospective.Added.RemoveTag(Change.Tag);
+		}
+		else
+		{
+			Prospective.Added.RemoveTag(Change.Tag);
+			Prospective.Removed.RemoveTag(Change.Tag);
+		}
+	}
+
+	for (const FGameplayTag& AddedTag : Prospective.Added)
+	{
+		if (Prospective.Removed.HasTagExact(AddedTag))
+		{
+			return MCPError(FString::Printf(
+				TEXT("changes result contains tag '%s' in both Added and Removed; each tag must have exactly "
+					 "one state: added, removed or inherited"),
+				*AddedTag.GetTagName().ToString()));
+		}
+	}
+
+	if (GE->DurationPolicy == EGameplayEffectDurationType::Instant
+		&& !Prospective.Added.IsEmpty())
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' targets an Instant GameplayEffect with non-empty Added target tags; "
+				 "target tags cannot be granted by an Instant GameplayEffect. DurationPolicy must be "
+				 "HasDuration or Infinite when Added target tags are authored."),
+			*EffectPath));
+	}
+
+	const bool bChanged = !ExistingComponent
+		? !MCPGasTagContainersEqual(FGameplayTagContainer::EmptyContainer, Prospective.Added)
+			|| !MCPGasTagContainersEqual(FGameplayTagContainer::EmptyContainer, Prospective.Removed)
+		: !MCPGasTagContainersEqual(Previous.Added, Prospective.Added)
+			|| !MCPGasTagContainersEqual(Previous.Removed, Prospective.Removed);
+	if (!bChanged)
+	{
+		TSharedPtr<FJsonObject> Result = MCPSuccess();
+		Result->SetBoolField(TEXT("updated"), false);
+		MCPGasSetTargetTagResultFields(
+			Result,
+			EffectPath,
+			GE,
+			ExistingComponent,
+			ExistingComponentCount,
+			false,
+			true);
+		MCPSetNoRollback(
+			Result,
+			TEXT("The requested target-tag states already matched the configured state, so no component was created or changed."));
+		return MCPResult(Result);
+	}
+
+	GE->Modify();
+	UTargetTagsGameplayEffectComponent* Component = ExistingComponent;
+	bool bCreatedComponent = false;
+	if (!Component)
+	{
+		Component = &GE->FindOrAddComponent<UTargetTagsGameplayEffectComponent>();
+		bCreatedComponent = true;
+	}
+	Component->Modify();
+	Component->SetAndApplyTargetTagChanges(Prospective);
+	GE->OnGameplayEffectChanged();
+	GE->MarkPackageDirty();
+	SaveAssetPackage(GE);
+
+	TSharedPtr<FJsonObject> Result = MCPSuccess();
+	MCPSetUpdated(Result);
+	MCPGasSetTargetTagResultFields(
+		Result,
+		EffectPath,
+		GE,
+		Component,
+		ExistingComponentCount + (bCreatedComponent ? 1 : 0),
+		bCreatedComponent,
+		false);
+	if (bCreatedComponent)
+	{
+		TSharedPtr<FJsonObject> RollbackPayload = MakeShared<FJsonObject>();
+		RollbackPayload->SetStringField(TEXT("effectPath"), EffectPath);
+		MCPSetRollback(
+			Result,
+			TEXT("remove_effect_target_tags_component"),
+			RollbackPayload);
+	}
+	else
+	{
+		MCPSetRollback(
+			Result,
+			TEXT("set_effect_target_tags"),
+			MCPGasMakeTargetTagSetPayload(EffectPath, Previous));
+	}
+	Result->SetBoolField(TEXT("rollbackLossy"), false);
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FGasHandlers::RemoveEffectTargetTagsComponent(const TSharedPtr<FJsonObject>& Params)
+{
+	FString EffectPath;
+	if (auto Err = RequireString(Params, TEXT("effectPath"), EffectPath)) return Err;
+
+	TSharedPtr<FJsonValue> CdoError;
+	UGameplayEffect* GE = LoadBlueprintCDO<UGameplayEffect>(EffectPath, CdoError);
+	if (!GE) return CdoError;
+
+	TArray<UTargetTagsGameplayEffectComponent*> TargetComponents;
+	TArray<int32> TargetComponentIndices;
+	FArrayProperty* ComponentsProperty = nullptr;
+	FObjectPropertyBase* ComponentElementProperty = nullptr;
+	FString ComponentsError;
+	if (!MCPGasEnumerateTargetTagComponents(
+		GE,
+		TargetComponents,
+		TargetComponentIndices,
+		ComponentsProperty,
+		ComponentElementProperty,
+		ComponentsError))
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s': %s"),
+			*EffectPath,
+			*ComponentsError));
+	}
+
+	const int32 TargetComponentCount = TargetComponents.Num();
+	UTargetTagsGameplayEffectComponent* TargetComponent =
+		TargetComponentCount > 0 ? TargetComponents[0] : nullptr;
+	const int32 TargetComponentIndex =
+		TargetComponentCount > 0 ? TargetComponentIndices[0] : INDEX_NONE;
+
+	if (TargetComponentCount == 0)
+	{
+		TSharedPtr<FJsonObject> Result = MCPSuccess();
+		Result->SetBoolField(TEXT("updated"), false);
+		Result->SetStringField(TEXT("effectPath"), EffectPath);
+		Result->SetBoolField(TEXT("removed"), false);
+		Result->SetBoolField(TEXT("alreadyRemoved"), true);
+		Result->SetBoolField(TEXT("unchanged"), true);
+		TArray<TSharedPtr<FJsonValue>> EmptyTags;
+		Result->SetArrayField(TEXT("addedTags"), EmptyTags);
+		Result->SetArrayField(TEXT("removedTags"), EmptyTags);
+		Result->SetArrayField(TEXT("combinedTags"), EmptyTags);
+		Result->SetNumberField(TEXT("componentCount"), 0);
+		MCPSetNoRollback(
+			Result,
+			TEXT("No target-tag component existed, so there is nothing to restore."));
+		return MCPResult(Result);
+	}
+
+	if (TargetComponentCount > 1)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' has %d target-tag components; remove_effect_target_tags_component "
+				 "requires exactly one and refuses to remove an ambiguous set"),
+			*EffectPath,
+			TargetComponentCount));
+	}
+	FScriptArrayHelper Components(
+		ComponentsProperty,
+		ComponentsProperty->ContainerPtrToValuePtr<void>(GE));
+	if (!Components.IsValidIndex(TargetComponentIndex))
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' target-tag component index %d is no longer valid"),
+			*EffectPath,
+			TargetComponentIndex));
+	}
+	UObject* ReflectedComponent =
+		ComponentElementProperty->GetObjectPropertyValue(
+			Components.GetRawPtr(TargetComponentIndex));
+	if (ReflectedComponent != TargetComponent)
+	{
+		return MCPError(FString::Printf(
+			TEXT("effectPath '%s' target-tag component index %d no longer refers to the selected component"),
+			*EffectPath,
+			TargetComponentIndex));
+	}
+
+	const FInheritedTagContainer Previous =
+		TargetComponent->GetConfiguredTargetTagChanges();
+	GE->Modify();
+	TargetComponent->Modify();
+	Components.RemoveValues(TargetComponentIndex, 1);
+	GE->OnGameplayEffectChanged();
+	GE->MarkPackageDirty();
+	SaveAssetPackage(GE);
+
+	TSharedPtr<FJsonObject> Result = MCPSuccess();
+	MCPSetUpdated(Result);
+	Result->SetStringField(TEXT("effectPath"), EffectPath);
+	Result->SetBoolField(TEXT("removed"), true);
+	Result->SetBoolField(TEXT("unchanged"), false);
+	TArray<TSharedPtr<FJsonValue>> EmptyTags;
+	Result->SetArrayField(TEXT("addedTags"), EmptyTags);
+	Result->SetArrayField(TEXT("removedTags"), EmptyTags);
+	Result->SetArrayField(TEXT("combinedTags"), EmptyTags);
+	Result->SetNumberField(
+		TEXT("componentCount"),
+		0);
+	TSharedPtr<FJsonObject> RollbackPayload =
+		MCPGasMakeTargetTagSetPayload(EffectPath, Previous);
+	RollbackPayload->SetBoolField(TEXT("ensureComponent"), true);
+	MCPSetRollback(
+		Result,
+		TEXT("set_effect_target_tags"),
+		RollbackPayload);
+	Result->SetBoolField(TEXT("rollbackLossy"), false);
 	return MCPResult(Result);
 }
 
