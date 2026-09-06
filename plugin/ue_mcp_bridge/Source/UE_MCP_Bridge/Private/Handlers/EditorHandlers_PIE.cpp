@@ -16,6 +16,7 @@
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "Engine/Blueprint.h"
+#include "PlayInEditorDataTypes.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
@@ -220,8 +221,9 @@ TSharedPtr<FJsonValue> FEditorHandlers::PieControl(const TSharedPtr<FJsonObject>
 	}
 	else if (Action == TEXT("start"))
 	{
-		if (GEditor->PlayWorld != nullptr)
+		if (GEditor->IsPlaySessionInProgress())
 		{
+			const bool bIsQueued = GEditor->IsPlaySessionRequestQueued();
 			// No session was started, so the verdict is false. `alreadyRunning`
 			// is the reason as a field rather than as prose: a caller has to
 			// tell "there was nothing to start" from "the launch broke", and
@@ -232,9 +234,10 @@ TSharedPtr<FJsonValue> FEditorHandlers::PieControl(const TSharedPtr<FJsonObject>
 			TSharedPtr<FJsonObject> Already = MakeShared<FJsonObject>();
 			Already->SetBoolField(TEXT("success"), false);
 			Already->SetStringField(TEXT("error"),
-				TEXT("PIE session already active, so none was started. This call changed nothing; stop the session with pie_control(action=stop) before starting a different one."));
+				TEXT("PIE session already active or queued, so none was started. This call changed nothing; stop the session with pie_control(action=stop) before starting a different one."));
 			Already->SetBoolField(TEXT("alreadyRunning"), true);
-			Already->SetBoolField(TEXT("isPlaying"), true);
+			Already->SetBoolField(TEXT("isPlaying"), GEditor->PlayWorld != nullptr);
+			Already->SetBoolField(TEXT("isQueued"), bIsQueued);
 			Already->SetStringField(TEXT("action"), Action);
 			Already->SetBoolField(TEXT("changed"), false);
 			Already->SetBoolField(TEXT("rollbackPossible"), false);
@@ -273,6 +276,8 @@ TSharedPtr<FJsonValue> FEditorHandlers::PieControl(const TSharedPtr<FJsonObject>
 			}
 			Result->SetBoolField(TEXT("waitedForAssetRegistry"), true);
 		}
+		bool bVRPreview = false;
+		Params->TryGetBoolField(TEXT("vrPreview"), bVRPreview);
 
 		bool bIgnoreBlueprintErrors = false;
 		Params->TryGetBoolField(TEXT("ignoreBlueprintErrors"), bIgnoreBlueprintErrors);
@@ -371,47 +376,47 @@ TSharedPtr<FJsonValue> FEditorHandlers::PieControl(const TSharedPtr<FJsonObject>
 			RestoreIgnoreBlueprintErrorsState();
 		}
 
-		// Read before requesting. The guard above tests PlayWorld only, and the
-		// request is deferred, so two starts in the same tick both pass it and
-		// the second silently overwrites PlaySessionRequest. This is the signal
-		// that makes the answer below true rather than assumed.
-		const bool bAlreadyQueued = GEditor->IsPlaySessionRequestQueued();
-
 		FRequestPlaySessionParams SessionParams;
+		if (bVRPreview)
+		{
+			SessionParams.SessionDestination = EPlaySessionDestinationType::InProcess;
+			SessionParams.WorldType = EPlaySessionWorldType::PlayInEditor;
+			SessionParams.SessionPreviewTypeOverride = EPlaySessionPreviewType::VRPreview;
+		}
 		GEditor->RequestPlaySession(SessionParams);
 		Result->SetStringField(TEXT("action"), Action);
+		Result->SetBoolField(TEXT("vrPreviewRequested"), bVRPreview);
 		// A REQUEST: UEditorEngine::RequestPlaySession stores the params to be
 		// acted on next tick, so PIE is not running yet and isPlaying still
-		// answers false. Queuing over a request that was already queued
-		// replaces it and starts nothing extra, which is a no-op worth saying.
-		Result->SetBoolField(TEXT("changed"), !bAlreadyQueued);
-		Result->SetBoolField(TEXT("alreadyQueued"), bAlreadyQueued);
+		// answers false while the session remains queued.
+		Result->SetBoolField(TEXT("changed"), true);
+		Result->SetBoolField(TEXT("alreadyQueued"), false);
 		Result->SetBoolField(TEXT("isPlaying"), false);
 		Result->SetBoolField(TEXT("playSessionRequested"), true);
-		Result->SetStringField(TEXT("startNote"), bAlreadyQueued
-			? TEXT("A play session was already queued and this call replaced that request rather than adding one. It begins on a later editor tick; poll pie_control(action=status) until isPlaying is true before doing anything that needs the PIE world.")
-			: TEXT("The play session is queued and begins on a later editor tick. Poll pie_control(action=status) until isPlaying is true before doing anything that needs the PIE world."));
+		Result->SetStringField(TEXT("startNote"),
+			TEXT("The play session is queued and begins on a later editor tick. Poll pie_control(action=status) until isPlaying is true before doing anything that needs the PIE world."));
 
-		// No rollback, and stopping is not one. The request is deferred, so at
-		// the moment a rollback would run PlayWorld is still null and
-		// pie_control(action=stop) reports alreadyStopped on exactly that - and
-		// PIE then starts anyway a tick later, leaving the editor in play after
-		// a rollback that reported it had finished. An inverse that can leave
-		// the thing it was meant to undo running is worse than none, and the
-		// idempotent report makes that reading MORE convincing, not less: the
-		// undo would come back clean while play carried on.
-		//
-		// The queued request IS cancellable: UEditorEngine has
-		// CancelRequestPlaySession, which drops it before the tick acts on it.
-		// The bridge exposes no action that calls it, so there is no method
-		// name to put in a rollback record. That is a one-line gap in the
-		// surface, not an engine limitation.
+		// The deferred request can be canceled with pie_control(action=stop)
+		// before the next editor tick.
 		Result->SetBoolField(TEXT("rollbackPossible"), false);
 		Result->SetStringField(TEXT("rollbackNote"),
-			TEXT("Starting play is a deferred request. pie_control(action=stop) is not its inverse: at rollback time there is no session yet, so it reports alreadyStopped while the queued one starts regardless. The engine can drop a queued request through CancelRequestPlaySession, but no bridge action calls it, so no rollback can name one. Stop it deliberately once pie_control(action=status) reports isPlaying."));
+			TEXT("Starting play is deferred. No automatic rollback is registered; call pie_control(action=stop) to cancel the queued request."));
 	}
 	else if (Action == TEXT("stop"))
 	{
+		if (GEditor->IsPlaySessionRequestQueued())
+		{
+			const bool bWasVRPreview = GEditor->IsVRPreviewActive();
+			GEditor->CancelRequestPlaySession();
+			Result->SetStringField(TEXT("action"), Action);
+			Result->SetBoolField(TEXT("changed"), true);
+			Result->SetBoolField(TEXT("isPlaying"), false);
+			Result->SetBoolField(TEXT("canceledQueued"), true);
+			Result->SetBoolField(TEXT("wasVRPreview"), bWasVRPreview);
+			Result->SetBoolField(TEXT("rollbackPossible"), false);
+			return MCPResult(Result);
+		}
+
 		if (GEditor->PlayWorld == nullptr)
 		{
 			// The mirror of the start above: nothing was ended, so the verdict
