@@ -32,6 +32,14 @@ import {
   type ProgressUpdate,
 } from "./types.js";
 import { McpError, ErrorCode } from "./errors.js";
+import {
+  gateForDialog,
+  reshapeDialogRefusal,
+  noteDialogBlocking,
+  clearDialogBlocking,
+  isDialogRefusal,
+} from "./dialog-gate.js";
+import { resolveDialogMode, clientAdvertisesElicitation } from "./editor-control.js";
 import { info, warn, debug } from "./log.js";
 import { startVersionCheck, consumeUpgradeNotice } from "./version-check.js";
 import { buildFlowRegistry } from "./flow/registry.js";
@@ -264,9 +272,10 @@ async function main() {
       // Keep every category task in the registry so flows still resolve.
       load.registryTools = [gateway, ...load.surface.tools];
     } else if (contextStrategy === "lean") {
-      const leaned = applyLeanContext(load.surface.tools);
-      load.advertisedTools = leaned.filter((t) => !load.surface.disabled.has(t.name));
-      load.registryTools = leaned;
+      const leaned = applyLeanContext(enabled);
+      load.advertisedTools = leaned;
+      // Discovery describes callable categories; internal flows retain the full registry.
+      load.registryTools = [...leaned, ...load.surface.tools.filter((t) => load.surface.disabled.has(t.name))];
     } else {
       load.advertisedTools = enabled;
       load.registryTools = load.surface.tools;
@@ -374,6 +383,21 @@ async function main() {
   // registry starts empty (pass-through) and is populated once the task
   // registry exists, below.
   const guardedBridge = primary.guarded;
+  const getToolGraph = (forSession: EditorSession = primary): ToolDef[] => {
+    const load = perSession.get(forSession);
+    // D1 again. A session whose surface failed to build has no graph of its
+    // own, and answering from the union would name another project's actions.
+    // Returning nothing instead reads as "no action matched", which sends the
+    // caller to execute_python for something the editor does in fact provide.
+    if (!load) {
+      throw new McpError(
+        ErrorCode.NOT_FOUND,
+        `Editor '${forSession.name}' has no tool surface built, so its actions cannot be searched or described. `
+        + "Re-register it with project(add_editor); discovery does not fall back to another editor's graph.",
+      );
+    }
+    return load.surface.tools.filter((t) => !load.surface.disabled.has(t.name));
+  };
   const ctx: ToolContext = {
     bridge: guardedBridge,
     project,
@@ -381,6 +405,7 @@ async function main() {
     sessions,
     getFlows,
     getPlugins,
+    getToolGraph,
   };
 
   // Per-asset locking for concurrent agents. Opt-in; when off, withAssetLocks
@@ -422,6 +447,7 @@ async function main() {
       sessions,
       getFlows: () => getFlows(load.surface.session),
       getPlugins: () => getPlugins(load.surface.session),
+      getToolGraph: (forSession) => getToolGraph(forSession ?? load.surface.session),
     };
     for (const g of discoverTaskGuards(load.registry!, guardCtx, load.surface.session.bridge)) {
       load.surface.session.guards.register(g);
@@ -614,6 +640,29 @@ async function main() {
           isError: true,
         };
       }
+      // THE DIALOG GATE, server half. The plugin refuses anything that needs
+      // the editor while a modal is up; this covers what never reaches it, so
+      // there is no action anywhere that quietly works around a stuck editor.
+      //
+      // The dialog handling mode is resolved HERE, per call, so it governs the
+      // whole surface rather than the two lifecycle actions that used to be
+      // the only things that consulted it.
+      const canElicit = clientAdvertisesElicitation(ctx.elicit);
+      const gated = await gateForDialog(session, taskName, {
+        mode: resolveDialogMode({ projectDir: session.projectDir, canElicit }).mode,
+        probe: () => session.guarded.call("list_dialogs", {}),
+        press: (buttonLabel) => session.guarded.call("respond_to_dialog", { buttonLabel }),
+        elicit: canElicit ? ctx.elicit : undefined,
+      });
+      if (gated) {
+        return {
+          content: withUpgradeNotice([
+            { type: "text" as const, text: JSON.stringify(gated, null, 2) },
+          ]),
+          isError: true,
+        };
+      }
+
       const { action: _, ...taskParams } = params;
       const flowCtx: FlowContext = {
         bridge: session.guarded,
@@ -622,6 +671,7 @@ async function main() {
         sessions,
         getFlows: () => getFlows(session),
         getPlugins: () => getPlugins(session),
+        getToolGraph: (forSession) => getToolGraph(forSession ?? session),
         elicit: ctx.elicit,
         onProgress: makeProgressReporter(extra),
         client: server.server.getClientVersion(),
@@ -715,6 +765,63 @@ async function main() {
             content: withUpgradeNotice([
               { type: "text" as const, text: `Error [TASK_FAILED]: ${msg}` },
               ...machineErrorBlock(result.error),
+              ...attribution(session),
+            ]),
+            isError: true,
+          };
+        }
+
+        // The plugin's own gate refuses anything needing the editor, and it
+        // does not know this machine's dialog mode. Reshaping its refusal here
+        // is what stops the mode applying to some calls and not others: the
+        // first blocked call would otherwise get the plugin's wording and the
+        // next one, caught by the latch, would get the mode's.
+        if (isDialogRefusal(result.data)) {
+          const info = {
+            dialogTitle: String(result.data.dialogTitle ?? ""),
+            dialogMessage: String(result.data.dialogMessage ?? ""),
+            buttons: Array.isArray(result.data.buttons) ? (result.data.buttons as string[]) : [],
+            choices: Array.isArray(result.data.choices)
+              ? (result.data.choices as Array<{ buttonLabel: string; respondWith: string }>)
+              : [],
+          };
+          noteDialogBlocking(session, info);
+          const reshaped = await reshapeDialogRefusal(session, taskName, info, {
+            mode: resolveDialogMode({ projectDir: session.projectDir, canElicit }).mode,
+            probe: () => session.guarded.call("list_dialogs", {}),
+            press: (buttonLabel) => session.guarded.call("respond_to_dialog", { buttonLabel }),
+            elicit: canElicit ? ctx.elicit : undefined,
+          });
+          if (reshaped) {
+            return {
+              content: withUpgradeNotice([
+                { type: "text" as const, text: JSON.stringify(reshaped, null, 2) },
+                ...attribution(session),
+              ]),
+              isError: true,
+            };
+          }
+          // Answered through the elicitation form, so the dialog is gone and
+          // the caller is told to make the call again rather than being handed
+          // a refusal that is no longer true.
+          return {
+            content: withUpgradeNotice([
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  {
+                    success: false,
+                    dialogAnswered: true,
+                    dialogTitle: info.dialogTitle,
+                    retry: taskName,
+                    note:
+                      "The blocking dialog was answered by the user, so the editor is running "
+                      + `again. '${taskName}' did not run; call it again.`,
+                  },
+                  null,
+                  2,
+                ),
+              },
               ...attribution(session),
             ]),
             isError: true,
