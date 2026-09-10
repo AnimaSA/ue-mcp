@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { z } from "zod";
 import { categoryTool, bp, type ToolContext, type ToolDef } from "../types.js";
-import { deploy, deploySummary, attach, attachSummary } from "../deployer.js";
+import { attach, attachSummary } from "../deployer.js";
 import { selectEngine } from "../engine-root.js";
 import { collapsingEnvWarnings } from "../session-env.js";
 import { buildProject, startEditor, isBridgeReachable } from "../editor-control.js";
@@ -304,7 +304,7 @@ export const projectTool: ToolDef = categoryTool(
         // project. Without this the session stays addressable only under the
         // project it just left.
         const editor = ctx.sessions && ctx.session ? ctx.sessions.rekey(ctx.session) : undefined;
-        const result = deploy(ctx.project);
+        const result = attach(ctx.project);
         return {
           success: true,
           editor: editor?.name,
@@ -322,7 +322,7 @@ export const projectTool: ToolDef = categoryTool(
           // Present when no editor answered: the switch still completed, and
           // nothing can reach the previous project's editor any more.
           editorUnreachable: switched.connectError,
-          bridgeSetup: deploySummary(result),
+          bridgeSetup: attachSummary(result),
         };
       },
     },

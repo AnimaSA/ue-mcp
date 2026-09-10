@@ -14,8 +14,9 @@ import { WebSocketServer } from "ws";
 import yaml from "js-yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { EditorBridge } from "../../src/bridge.js";
+import { EditorBridge, type BridgeTarget, type IBridge } from "../../src/bridge.js";
 import { ProjectContext } from "../../src/project.js";
+import { projectTool } from "../../src/tools/project.js";
 import { switchProject, isTargetDiverged } from "../../src/project-switch.js";
 
 async function fakeEditor(name: string): Promise<{
@@ -278,6 +279,70 @@ describe("switchProject", () => {
     } finally {
       bridge.disconnect();
       await editorA.close();
+    }
+  });
+  it("does not deploy a bridge while selecting a project with an external plugin", async () => {
+    const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ue-mcp-external-"));
+    const externalBridge = path.join(externalRoot, "UE_MCP_Bridge");
+    const externalSource = path.join(
+      externalBridge,
+      "Source",
+      "UE_MCP_Bridge",
+      "Private",
+      "ExternalMarker.cpp",
+    );
+    fs.mkdirSync(path.dirname(externalSource), { recursive: true });
+    fs.writeFileSync(
+      path.join(externalBridge, "UE_MCP_Bridge.uplugin"),
+      JSON.stringify({ FileVersion: 3, VersionName: "external" }, null, 2),
+    );
+    fs.writeFileSync(externalSource, "external bridge source\n");
+
+    const projectA = makeProject("A");
+    const projectB = makeProject("B");
+    const projectConfig = JSON.parse(fs.readFileSync(projectB, "utf8")) as Record<string, unknown>;
+    projectConfig.AdditionalPluginDirectories = [externalRoot];
+    fs.writeFileSync(projectB, JSON.stringify(projectConfig, null, 2));
+    const sourceBefore = fs.readFileSync(externalSource, "utf8");
+
+    const project = new ProjectContext();
+    project.setProject(projectA);
+    let connected = false;
+    let target: BridgeTarget = {
+      projectPath: path.resolve(projectA),
+      port: 1,
+      portSource: "derived",
+      verified: true,
+    };
+    const bridge: IBridge = {
+      get isConnected() {
+        return connected;
+      },
+      capabilities: null,
+      call: async () => ({}),
+      connect: async () => {
+        connected = true;
+      },
+      retargetProject: (uprojectPath) => {
+        connected = false;
+        target = { ...target, projectPath: path.resolve(uprojectPath) };
+        return target;
+      },
+      getTarget: () => target,
+    };
+
+    try {
+      await projectTool.handler(
+        { project, bridge } as never,
+        { action: "set_project", projectPath: projectB },
+      );
+
+      expect(fs.existsSync(path.join(path.dirname(projectB), "Plugins", "UE_MCP_Bridge"))).toBe(false);
+      expect(fs.readFileSync(externalSource, "utf8")).toBe(sourceBefore);
+    } finally {
+      fs.rmSync(path.dirname(projectA), { recursive: true, force: true });
+      fs.rmSync(path.dirname(projectB), { recursive: true, force: true });
+      fs.rmSync(externalRoot, { recursive: true, force: true });
     }
   });
 });
