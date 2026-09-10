@@ -166,6 +166,8 @@ void FBlueprintHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 
 	// #945: project-wide call-site audit (BlueprintHandlers_Search.cpp).
 	Registry.RegisterHandlerWithTimeout(TEXT("search_blueprint_call_sites"), &SearchCallSites, SearchCallSitesTimeoutSeconds);
+	Registry.RegisterHandlerWithTimeout(TEXT("search_blueprint_nodes"), &SearchNodes, SearchCallSitesTimeoutSeconds);
+	Registry.RegisterHandlerWithTimeout(TEXT("get_blueprint_connections"), &GetConnections, SearchCallSitesTimeoutSeconds);
 
 	// V9 Blueprint depth (BlueprintHandlers_Depth.cpp). Interface removal and
 	// listing, function flags and metadata, parameter CRUD across functions,
@@ -186,6 +188,7 @@ void FBlueprintHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("add_custom_event"), &AddCustomEvent);
 	Registry.RegisterHandler(TEXT("create_macro"), &CreateMacro);
 	Registry.RegisterHandler(TEXT("delete_macro"), &DeleteMacro);
+	Registry.RegisterHandler(TEXT("delete_graph"), &DeleteGraph);
 
 	// V14 user-type authoring (BlueprintHandlers_UserTypes.cpp). Creation and
 	// the coarse entry CRUD stay on the asset category; these cover ordering,
