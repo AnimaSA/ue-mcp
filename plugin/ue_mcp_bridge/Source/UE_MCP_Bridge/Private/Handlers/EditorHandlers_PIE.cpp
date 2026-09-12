@@ -1791,11 +1791,13 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	// are the only values an inverse call could restore, and SaveConfig below
 	// persists the new ones over them.
 	const int32 PrevNumClients = GetIntPropOn(Settings, TEXT("PlayNumberOfClients"), 1);
+	const int32 PrevPrimaryPIEClientIndex = GetIntPropOn(Settings, TEXT("PrimaryPIEClientIndex"), 0);
 	const FString PrevNetMode = NetModeNameFromValue(GetEnumPropOn(Settings, TEXT("PlayNetMode")));
 	const bool bPrevRunUnderOneProcess = GetBoolPropOn(Settings, TEXT("RunUnderOneProcess"), true);
 	const bool bPrevLaunchSeparateServer = GetBoolPropOn(Settings, TEXT("bLaunchSeparateServer"), false);
 	const int32 PrevNewWindowWidth = GetIntPropOn(Settings, TEXT("NewWindowWidth"), 0);
 	const int32 PrevNewWindowHeight = GetIntPropOn(Settings, TEXT("NewWindowHeight"), 0);
+	const bool bPrevHmdForPrimaryProcessOnly = GetBoolPropOn(Settings, TEXT("bHMDForPrimaryProcessOnly"), false);
 
 	bool bAny = false;
 	int32 NumClients = 0;
@@ -1839,6 +1841,20 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 		SetBoolPropOn(Settings, TEXT("bLaunchSeparateServer"), BVal);
 		bAny = true;
 	}
+	if (Params->TryGetBoolField(TEXT("hmdForPrimaryProcessOnly"), BVal))
+	{
+		SetBoolPropOn(Settings, TEXT("bHMDForPrimaryProcessOnly"), BVal);
+		bAny = true;
+	}
+	int32 PrimaryPIEClientIndex = 0;
+	if (Params->TryGetNumberField(TEXT("primaryPIEClientIndex"), PrimaryPIEClientIndex) && PrimaryPIEClientIndex >= 0)
+	{
+		if (!SetIntPropOn(Settings, TEXT("PrimaryPIEClientIndex"), PrimaryPIEClientIndex))
+		{
+			return MCPError(TEXT("PrimaryPIEClientIndex property not found - engine drift?"));
+		}
+		bAny = true;
+	}
 
 	// #671: Play-in-New-Window resolution.
 	int32 WinW = 0, WinH = 0;
@@ -1855,7 +1871,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 
 	if (!bAny)
 	{
-		return MCPError(TEXT("Nothing to configure - provide numClients / netMode / runUnderOneProcess / launchSeparateServer / newWindowWidth / newWindowHeight"));
+		return MCPError(TEXT("Nothing to configure - provide numClients / netMode / runUnderOneProcess / launchSeparateServer / newWindowWidth / newWindowHeight / hmdForPrimaryProcessOnly / primaryPIEClientIndex"));
 	}
 
 	Settings->SaveConfig();
@@ -1868,6 +1884,8 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	Result->SetBoolField(TEXT("launchSeparateServer"), GetBoolPropOn(Settings, TEXT("bLaunchSeparateServer"), false));
 	Result->SetNumberField(TEXT("newWindowWidth"), GetIntPropOn(Settings, TEXT("NewWindowWidth"), 0));
 	Result->SetNumberField(TEXT("newWindowHeight"), GetIntPropOn(Settings, TEXT("NewWindowHeight"), 0));
+	Result->SetBoolField(TEXT("hmdForPrimaryProcessOnly"), GetBoolPropOn(Settings, TEXT("bHMDForPrimaryProcessOnly"), false));
+	Result->SetNumberField(TEXT("primaryPIEClientIndex"), GetIntPropOn(Settings, TEXT("PrimaryPIEClientIndex"), 0));
 
 	Result->SetNumberField(TEXT("previousNumClients"), PrevNumClients);
 	Result->SetStringField(TEXT("previousNetMode"), PrevNetMode);
@@ -1875,13 +1893,17 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	Result->SetBoolField(TEXT("previousLaunchSeparateServer"), bPrevLaunchSeparateServer);
 	Result->SetNumberField(TEXT("previousNewWindowWidth"), PrevNewWindowWidth);
 	Result->SetNumberField(TEXT("previousNewWindowHeight"), PrevNewWindowHeight);
+	Result->SetBoolField(TEXT("previousHmdForPrimaryProcessOnly"), bPrevHmdForPrimaryProcessOnly);
+	Result->SetNumberField(TEXT("previousPrimaryPIEClientIndex"), PrevPrimaryPIEClientIndex);
 	const bool bChanged =
 		GetIntPropOn(Settings, TEXT("PlayNumberOfClients"), 1) != PrevNumClients
 		|| PrevNetMode != NetModeNameFromValue(GetEnumPropOn(Settings, TEXT("PlayNetMode")))
 		|| GetBoolPropOn(Settings, TEXT("RunUnderOneProcess"), true) != bPrevRunUnderOneProcess
 		|| GetBoolPropOn(Settings, TEXT("bLaunchSeparateServer"), false) != bPrevLaunchSeparateServer
 		|| GetIntPropOn(Settings, TEXT("NewWindowWidth"), 0) != PrevNewWindowWidth
-		|| GetIntPropOn(Settings, TEXT("NewWindowHeight"), 0) != PrevNewWindowHeight;
+		|| GetIntPropOn(Settings, TEXT("NewWindowHeight"), 0) != PrevNewWindowHeight
+		|| GetBoolPropOn(Settings, TEXT("bHMDForPrimaryProcessOnly"), false) != bPrevHmdForPrimaryProcessOnly
+		|| GetIntPropOn(Settings, TEXT("PrimaryPIEClientIndex"), 0) != PrevPrimaryPIEClientIndex;
 	Result->SetBoolField(TEXT("changed"), bChanged);
 
 	// Self-inverse: the same handler with every field's previous value. The
@@ -1894,19 +1916,23 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	Payload->SetBoolField(TEXT("launchSeparateServer"), bPrevLaunchSeparateServer);
 	Payload->SetNumberField(TEXT("newWindowWidth"), PrevNewWindowWidth);
 	Payload->SetNumberField(TEXT("newWindowHeight"), PrevNewWindowHeight);
+	Payload->SetBoolField(TEXT("hmdForPrimaryProcessOnly"), bPrevHmdForPrimaryProcessOnly);
+	Payload->SetNumberField(TEXT("primaryPIEClientIndex"), PrevPrimaryPIEClientIndex);
 	MCPSetRollback(Result, TEXT("configure_pie"), Payload);
 	// This handler ignores a non-positive numClients / newWindowWidth /
-	// newWindowHeight, so a previous value of zero cannot be written back and
-	// that field keeps whatever this call left in it.
+	// newWindowHeight and a negative primaryPIEClientIndex, so a previous
+	// value of zero cannot be written back for the first three fields while
+	// negative primaryPIEClientIndex cannot be written back at all.
 	TArray<FString> Unrestorable;
 	if (PrevNumClients <= 0) Unrestorable.Add(TEXT("numClients"));
 	if (PrevNewWindowWidth <= 0) Unrestorable.Add(TEXT("newWindowWidth"));
 	if (PrevNewWindowHeight <= 0) Unrestorable.Add(TEXT("newWindowHeight"));
+	if (PrevPrimaryPIEClientIndex < 0) Unrestorable.Add(TEXT("primaryPIEClientIndex"));
 	Result->SetBoolField(TEXT("rollbackLossy"), Unrestorable.Num() > 0);
 	if (Unrestorable.Num() > 0)
 	{
 		Result->SetStringField(TEXT("rollbackNote"), FString::Printf(
-			TEXT("Restores every field except %s, which was zero or negative before this call. This handler only applies those three when they are greater than zero, so replaying the previous value is a no-op for them and they keep the value written here."),
+			TEXT("Restores every field except %s, whose previous value this handler rejects. numClients / newWindowWidth / newWindowHeight must be greater than zero; primaryPIEClientIndex must be nonnegative, so replaying a rejected previous value is a no-op and the field keeps the value written here."),
 			*FString::Join(Unrestorable, TEXT(", "))));
 	}
 	return MCPResult(Result);
@@ -2010,5 +2036,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetPieConfig(const TSharedPtr<FJsonObjec
 	Result->SetStringField(TEXT("netMode"), NetModeNameFromValue(GetEnumPropOn(Settings, TEXT("PlayNetMode"))));
 	Result->SetBoolField(TEXT("runUnderOneProcess"), GetBoolPropOn(Settings, TEXT("RunUnderOneProcess"), true));
 	Result->SetBoolField(TEXT("launchSeparateServer"), GetBoolPropOn(Settings, TEXT("bLaunchSeparateServer"), false));
+	Result->SetBoolField(TEXT("hmdForPrimaryProcessOnly"), GetBoolPropOn(Settings, TEXT("bHMDForPrimaryProcessOnly"), false));
+	Result->SetNumberField(TEXT("primaryPIEClientIndex"), GetIntPropOn(Settings, TEXT("PrimaryPIEClientIndex"), 0));
 	return MCPResult(Result);
 }
