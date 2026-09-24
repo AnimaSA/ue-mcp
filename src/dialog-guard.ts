@@ -26,16 +26,34 @@
  */
 import type { EditorSession } from "./session.js";
 import type { IBridge } from "./bridge.js";
-import type { ElicitFn } from "./types.js";
+import type { ElicitFn, ElicitPrimitiveSchema } from "./types.js";
 import type { DialogMode } from "./user-state.js";
 import { elicitationNeedsRelay } from "./client-quirks.js";
 
 /** The dialog, as every layer describes it. */
+/** One tickable row of a dialog that asks a question per item. */
+export interface DialogItem {
+  index: number;
+  /** The row's first cell, which is the asset name on a save prompt. */
+  label: string;
+  /** Every cell in Slate order: name, package path, class path. */
+  cells: string[];
+  checked: boolean;
+}
+
 export interface BlockingDialog {
   title: string;
   message: string;
   buttons: string[];
   choices: Array<{ buttonLabel: string; respondWith: string }>;
+  /**
+   * The rows this dialog lets a person tick, when it has any.
+   *
+   * Save Content is N questions, not one: a checkbox per unsaved package, and
+   * "Save Selected" saves whatever is ticked. Without these the only honest
+   * offer was all or nothing.
+   */
+  items?: DialogItem[];
 }
 
 /**
@@ -116,10 +134,79 @@ export function oneLine(text: string, limit = 220): string {
   return `${flat.slice(0, limit).trimEnd()} [continues below]`;
 }
 
+/**
+ * A blocking dialog, rendered for a person to read.
+ *
+ * Unreal flattens a Slate dialog into lines, so a save prompt arrives as its
+ * prompt, then the column headers, then one line per cell, then the button
+ * labels. Printed raw that is an unreadable run of paths. This pulls the asset
+ * rows back out and lays them in a table, and passes anything it does not
+ * recognise through untouched.
+ */
+export function renderDialog(dialog: BlockingDialog): string {
+  const raw = dialog.message.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  const buttons = new Set(dialog.buttons.map((b) => b.trim()));
+  // The button labels are repeated at the end of the flattened text.
+  const body = raw.filter((l) => !buttons.has(l));
+
+  // An asset row is a name followed by two object paths: the package and the
+  // class. That shape is what makes a row findable without knowing the column
+  // count in advance.
+  const rows: Array<[string, string, string]> = [];
+  const consumed = new Set<number>();
+  for (let i = 0; i + 2 < body.length; i++) {
+    // The THIRD cell has to be a class path. Without that the rule matched any
+    // sentence followed by two paths, so a prompt that merely lists packages
+    // had its own question eaten as if it were an asset name.
+    if (!body[i].startsWith("/") && body[i + 1].startsWith("/") && body[i + 2].startsWith("/Script/")) {
+      rows.push([body[i], body[i + 1], body[i + 2]]);
+      consumed.add(i).add(i + 1).add(i + 2);
+      i += 2;
+    }
+  }
+
+  const HEADERS = ["Asset", "File", "Type"];
+  const prose = body.filter((l, i) => !consumed.has(i) && !HEADERS.includes(l));
+  const out: string[] = [];
+  if (prose.length > 0) out.push(prose.join("\n"));
+  if (rows.length > 0) {
+    const cols = HEADERS.map((h, c) => Math.max(h.length, ...rows.map((r) => r[c].length)));
+    const line = (cells: string[]) =>
+      "  " + cells.map((cell, c) => cell.padEnd(cols[c])).join("  ").trimEnd();
+    out.push("");
+    out.push(line(HEADERS));
+    out.push(line(cols.map((w) => "-".repeat(w))));
+    for (const r of rows) out.push(line(r));
+  }
+  return out.join("\n");
+}
+
 /** True for the refusal the plugin's own gate emits. */
 export function isDialogRefusal(v: unknown): boolean {
   return typeof v === "object" && v !== null
     && (v as Record<string, unknown>).dialogBlocking === true;
+}
+
+/** Schema key for one tickable row. Kept in one place so both ends agree. */
+function itemKey(index: number): string {
+  return `item_${index}`;
+}
+
+/** Schema key for the multi-select holding every tickable row. */
+const ITEMS_KEY = "items";
+
+/** A dialog's identity: the same prompt on screen reads the same. */
+function dialogIdentity(dialog: BlockingDialog): string {
+  return `${dialog.title} :: ${dialog.message}`;
+}
+
+/** The promise's value, or null if it has not settled within `ms`. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 /** Read a dialog out of whatever shape reported it. */
@@ -138,6 +225,9 @@ function asDialog(v: unknown): BlockingDialog | null {
     choices: Array.isArray(r.choices)
       ? (r.choices as Array<{ buttonLabel: string; respondWith: string }>)
       : [],
+    ...(Array.isArray(r.items) && r.items.length > 0
+      ? { items: (r.items as DialogItem[]) }
+      : {}),
   };
 }
 
@@ -179,8 +269,17 @@ export interface GuardDeps {
   mode: () => DialogMode;
   /** Reads the live dialog list. Modal-safe, so it answers while parked. */
   probe: () => Promise<unknown>;
-  /** Presses one button by label. */
-  press: (buttonLabel: string) => Promise<unknown>;
+  /**
+   * Presses one button by label, applying any per-item ticks first.
+   *
+   * One call, because a modal is exactly where a caller cannot be relied on
+   * to come back: setting the ticks and pressing the button either both
+   * happen or neither does.
+   */
+  press: (
+    buttonLabel: string,
+    items?: Array<{ index: number; checked: boolean }>,
+  ) => Promise<unknown>;
   /** Present only when the connected client advertised elicitation. */
   elicit?: () => ElicitFn | undefined;
   /**
@@ -195,6 +294,13 @@ export interface GuardDeps {
   readSnapshot?: () => { modal?: unknown; ageSeconds?: number } | null;
   /** Whether the bridge socket is currently up. */
   isConnected?: () => boolean;
+  /**
+   * How long one call waits on an open form before refusing, in ms.
+   *
+   * Internal and defaulted; it exists so the wait can be exercised in a test
+   * without sitting through it. The form itself outlives this wait.
+   */
+  askWaitMs?: number;
 }
 
 /**
@@ -202,6 +308,18 @@ export interface GuardDeps {
  * flushes it on a timer while running, so anything older is a leftover.
  */
 export const STATUS_STALE_AFTER_MS = 15_000;
+
+/** How big a rendered dialog has to be before a form cannot carry it. */
+const RELAY_OVER_LINES = 12;
+const RELAY_OVER_CHARS = 700;
+
+/**
+ * How long a gated call waits for the person to answer an open form.
+ *
+ * The form is not bounded by this. When the wait runs out the call refuses and
+ * the form stays up; whatever the person picks later is still pressed.
+ */
+const ASK_WAIT_MS = 60_000;
 
 export class DialogGuard {
   private blocking: BlockingDialog | null = null;
@@ -395,8 +513,21 @@ export class DialogGuard {
    * Asked of the live elicit function rather than stored, because the client is
    * only knowable once one has connected and this guard outlives connections.
    */
-  private needsRelay(): boolean {
-    return elicitationNeedsRelay(this.deps.elicit?.()?.client?.());
+  /**
+   * Whether the text has to go back before a form can carry it.
+   *
+   * Two conditions, not one. A client that collapses a long elicitation is
+   * only a problem when there IS a long elicitation: a save prompt renders as
+   * a line and a short table, which every client shows in full, and relaying
+   * that costs a round trip AND leaves raising the form to the agent, which is
+   * not something to depend on. So the form goes up on the first call unless
+   * the rendered block is genuinely too big for one.
+   */
+  private needsRelay(dialog: BlockingDialog): boolean {
+    if (!elicitationNeedsRelay(this.deps.elicit?.()?.client?.())) return false;
+    const rendered = renderDialog(dialog);
+    return rendered.split("\n").length > RELAY_OVER_LINES
+      || rendered.length > RELAY_OVER_CHARS;
   }
 
   /**
@@ -421,7 +552,7 @@ export class DialogGuard {
     // shown the same prompt twice and the button was pressed TWICE, which on a
     // save prompt is two real answers for one action. If the same dialog is
     // still there after a press, pressing again will not help: report it.
-    const identity = `${dialog.title} :: ${dialog.message}`;
+    const identity = dialogIdentity(dialog);
     // canElicit: false means this route has nobody to ask. An HTTP request
     // has no person on it, and eliciting would raise a form in whichever
     // MCP client last touched this guard and press a real button on its
@@ -459,7 +590,7 @@ export class DialogGuard {
     // modes are not equal.
     const interactive =
       DialogGuard.effectiveMode(this.deps.mode(), this.canAsk(opts)) === "interactive";
-    if (interactive && this.needsRelay() && !this.told.has(identity)) {
+    if (interactive && this.needsRelay(dialog) && !this.told.has(identity)) {
       this.told.add(identity);
       return { allow: false, refusal: this.refusal(subject, dialog, opts, "relay") };
     }
@@ -473,25 +604,31 @@ export class DialogGuard {
       // answering a question it was never shown.
       if (!this.asking || this.askingFor !== identity) {
         this.askingFor = identity;
-        this.asking = this.askUser(dialog).finally(() => {
-          this.asking = null;
-          this.askingFor = null;
-        });
+        // The outcome is recorded by the ask itself, not by whichever call is
+        // waiting on it. A person can answer long after every call has stopped
+        // waiting, and that answer is still theirs to have pressed (#1076).
+        this.asking = this.askUser(dialog)
+          .then((outcome) => {
+            // Recorded only once a form was actually SHOWN. Setting it before
+            // the ask meant an elicitation that threw or was declined consumed
+            // the one chance, and the person was never asked about that dialog
+            // again for the life of the process.
+            if (outcome.shown) this.lastAsked = identity;
+            this.pressed = outcome.press;
+            // Only a CONFIRMED press proves the way is clear. An unknown one
+            // is reported, not assumed.
+            if (outcome.press?.confirmed) this.clear();
+            return outcome;
+          })
+          .finally(() => {
+            this.asking = null;
+            this.askingFor = null;
+          });
       }
-      const outcome = await this.asking;
-      const pressed = outcome.press;
-      // Recorded only once a form was actually SHOWN. Setting it before the
-      // ask meant an elicitation that threw, timed out, or was declined
-      // consumed the one chance, and the person was never asked about that
-      // dialog again for the life of the process.
-      if (outcome.shown) this.lastAsked = identity;
-      this.pressed = pressed;
-      // Only a CONFIRMED press proves the way is clear. An unknown one is
-      // reported, not assumed.
-      if (pressed?.confirmed) {
-        this.clear();
-        return { allow: true };
-      }
+      // Bounded, where the form is not. A call that waited on the person for as
+      // long as they took would hold every gated call behind one open form.
+      const outcome = await within(this.asking, this.deps.askWaitMs ?? ASK_WAIT_MS);
+      if (outcome?.press?.confirmed) return { allow: true };
     }
     return { allow: false, refusal: this.refusal(subject, dialog, opts) };
   }
@@ -607,37 +744,90 @@ export class DialogGuard {
     // button for a question they could not see. Nothing in the protocol asks a
     // client for more room and there is no richer rendering to fall back on, so
     // the title and the gist go first and the boilerplate goes last.
-    const full = dialog.message === "" ? "(no message text)" : dialog.message;
-    const gist = oneLine(full);
-    const message = [`Unreal is blocked: ${dialog.title === "" ? "(untitled dialog)" : dialog.title}`, gist];
-    // Repeated whole only when compacting actually dropped something, so a
-    // client that shows the lot does not read the same sentence twice.
-    if (gist !== full) message.push("", full);
+    const rendered = renderDialog(dialog);
+    const body = rendered === "" ? "(no message text)" : rendered;
+    // No blank line between them. A client that keeps only the opening line or
+    // two must spend both on the title and the question, not one on padding.
+    const message = [
+      `Unreal is blocked: ${dialog.title === "" ? "(untitled dialog)" : dialog.title}`,
+      body,
+    ];
     message.push("", "Nothing else can run until this is answered, and nothing is pressed unless you choose it.");
-    try {
-      answer = await elicit({
-        message: message.join("\n"),
-        requestedSchema: {
-          type: "object",
-          properties: {
-            button: {
-              type: "string",
-              title: "Button",
-              description: "The dialog's own buttons, in the order it lays them out.",
-              enum: [...dialog.buttons, LEAVE_OPEN],
-            },
-          },
-          required: ["button"],
+    // The rows the dialog lets a person tick, as ONE multi-select field.
+    //
+    // Save Content is N questions, not one, and "Save Selected" saves whatever
+    // is ticked. Offering the buttons alone made it all or nothing, so a person
+    // who wanted two of five files had no way to say so.
+    //
+    // One field, not a boolean per row. A client draws a multi-select as a
+    // checkbox group on the same screen as the buttons; a boolean per row is
+    // drawn by some clients as a page per asset, which on a save of forty files
+    // is forty pages before the button.
+    //
+    // Only rows carrying a path: the header's select-all box owns the column
+    // headings, and a row labelled "Asset" is not a question anybody asked.
+    const tickable = (dialog.items ?? []).filter((i) => i.cells.some((c) => c.startsWith("/")));
+    const button: ElicitPrimitiveSchema = {
+      type: "string",
+      title: "Submission",
+      description: "The dialog's own buttons, in the order it lays them out.",
+      enum: [...dialog.buttons, LEAVE_OPEN],
+    };
+    const schemaWith = (itemProps: Record<string, ElicitPrimitiveSchema>) => ({
+      type: "object" as const,
+      properties: { ...itemProps, button },
+      required: ["button"],
+    });
+    const itemTitle = (item: DialogItem) => item.label === "" ? `Item ${item.index}` : item.label;
+    const itemPath = (item: DialogItem) => item.cells.find((c) => c.startsWith("/")) ?? "";
+    const grouped: Record<string, ElicitPrimitiveSchema> = tickable.length === 0 ? {} : {
+      [ITEMS_KEY]: {
+        type: "array",
+        title: "Assets",
+        description: "Ticked rows are what the dialog acts on.",
+        items: {
+          anyOf: tickable.map((item) => ({
+            const: itemKey(item.index),
+            title: `${itemTitle(item)}  ${itemPath(item)}`,
+          })),
         },
-      });
+        default: tickable.filter((item) => item.checked).map((item) => itemKey(item.index)),
+      },
+    };
+    // A boolean per row, for a client that refuses the multi-select. Array
+    // fields arrived in a later revision of the protocol than the form itself,
+    // and a refused form is otherwise never shown at all.
+    const perRow: Record<string, ElicitPrimitiveSchema> = {};
+    for (const item of tickable) {
+      perRow[itemKey(item.index)] = {
+        type: "boolean",
+        title: itemTitle(item),
+        description: itemPath(item),
+        default: item.checked,
+      };
+    }
+    let asked: "grouped" | "perRow" = "grouped";
+    try {
+      answer = await elicit({ message: message.join("\n"), requestedSchema: schemaWith(grouped) });
     } catch {
-      // The form never rendered. Not an answer, and not a used-up chance.
-      return { shown: false, press: null };
+      if (tickable.length === 0) return { shown: false, press: null };
+      try {
+        asked = "perRow";
+        answer = await elicit({ message: message.join("\n"), requestedSchema: schemaWith(perRow) });
+      } catch {
+        // The form never rendered. Not an answer, and not a used-up chance.
+        return { shown: false, press: null };
+      }
     }
     if (answer.action !== "accept") return { shown: true, press: null };
     const chosen = answer.content?.button;
     if (typeof chosen !== "string" || chosen === LEAVE_OPEN) return { shown: true, press: null };
     if (!dialog.buttons.includes(chosen)) return { shown: true, press: null };
+    // The answer can arrive long after the form went up, and the editor may be
+    // showing something else by then: the dialog answered at its own window, or
+    // a new one with the same buttons. A press is only for the dialog the
+    // person was shown.
+    if (!(await this.stillShowing(dialog))) return { shown: true, press: null };
     // Three outcomes, not two.
     //
     //   pressed      the editor confirmed it
@@ -649,7 +839,24 @@ export class DialogGuard {
     // Collapsing the third into "not pressed" claims the editor is untouched
     // when it may not be.
     try {
-      const reply = await this.deps.press(chosen);
+      // What the person ticked travels WITH the button. Sending it separately
+      // would leave a modal holding a selection nobody had pressed anything on.
+      //
+      // A grouped answer with no list at all leaves every row as the dialog
+      // had it. A client that drops a field it cannot draw would otherwise
+      // untick everything, and "Save Selected" would save nothing.
+      const picked = answer.content?.[ITEMS_KEY];
+      const selections = tickable.map((item) => ({
+        index: item.index,
+        checked: asked === "perRow"
+          ? answer.content?.[itemKey(item.index)] === true
+          : Array.isArray(picked) ? picked.includes(itemKey(item.index)) : item.checked,
+      }));
+      // Called with ONE argument when there is nothing to tick, so a dialog
+      // that offers no items presses exactly as it always did.
+      const reply = selections.length > 0
+        ? await this.deps.press(chosen, selections)
+        : await this.deps.press(chosen);
       const r = typeof reply === "object" && reply !== null
         ? (reply as Record<string, unknown>)
         : {};
@@ -665,6 +872,17 @@ export class DialogGuard {
       return { shown: true, press: { button: chosen, confirmed: false } };
     } catch {
       return { shown: true, press: null };
+    }
+  }
+
+  /** Whether the editor is still showing this dialog, read fresh. */
+  private async stillShowing(dialog: BlockingDialog): Promise<boolean> {
+    try {
+      const list = ((await this.deps.probe()) as { dialogs?: unknown })?.dialogs;
+      const current = Array.isArray(list) ? asDialog(list[0]) : null;
+      return current !== null && dialogIdentity(current) === dialogIdentity(dialog);
+    } catch {
+      return false;
     }
   }
 
@@ -827,10 +1045,20 @@ export class DialogGuard {
         return;
       }
       this.staleStatus = false;
-      const modal = snap?.modal;
-      const dialog = asDialog(modal);
+      const modal = snap?.modal as { blocksGameThread?: boolean } | null | undefined;
+      // A prompt the game thread is not parked behind holds nothing, so it is
+      // not something to gate on. Treating one as a blocking dialog refused
+      // every call - offline ones included - for as long as an ordinary editor
+      // window stayed open, with no button that could clear it (#1118). An
+      // older plugin omits the field and is believed, which is the behaviour
+      // that existed before it.
+      const blocking = modal != null && modal.blocksGameThread !== false;
+      const dialog = blocking ? asDialog(modal) : null;
       if (dialog) this.note(dialog);
-      else if (modal === null || modal === undefined) this.clear();
+      // Cleared when nothing is holding the editor, which now covers a prompt
+      // that is on screen and blocking nothing. A blocking modal this walk
+      // could not read leaves the previous note standing, as it always did.
+      else if (!blocking) this.clear();
     };
     this.poll = setInterval(read, intervalMs);
     this.poll.unref?.();
@@ -966,7 +1194,8 @@ export async function ensureGuard(session: EditorSession): Promise<DialogGuard> 
   const guard = guardFor(session, {
     mode: () => resolveDialogMode({ projectDir: session.projectDir, canElicit: false }).mode,
     probe: () => session.guarded.call("list_dialogs", {}),
-    press: (buttonLabel: string) => session.guarded.call("respond_to_dialog", { buttonLabel }),
+    press: (buttonLabel: string, items?: Array<{ index: number; checked: boolean }>) =>
+      session.guarded.call("respond_to_dialog", { buttonLabel, ...(items ? { items } : {}) }),
     isConnected: () => session.bridge.isConnected,
     readSnapshot: () => {
       const proj = session.project.projectPath ?? session.bridge.getTarget().projectPath ?? null;

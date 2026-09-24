@@ -10,7 +10,7 @@ import { SERVER_INSTRUCTIONS, SERVER_INSTRUCTIONS_LEAN, SERVER_INSTRUCTIONS_MICR
 import { resolveContextStrategy, applyLeanContext, buildMicroGateway } from "./lean-context.js";
 import {
   routeEditorCall,
-  effectiveTaskName,
+  callSubject,
   refuseUntargetedInRegistry,
   editorAttribution,
   type RoutedCall,
@@ -30,12 +30,14 @@ import {
   type ElicitFn,
   type ProgressFn,
   type ProgressUpdate,
+  stripAction,
 } from "./types.js";
 import { McpError, ErrorCode } from "./errors.js";
 import * as nodePath from "node:path";
 import {
   DialogGuard,
   guardFor,
+  type GuardDecision,
   existingGuard,
   isDialogRefusal,
   stampBlockedEditor,
@@ -46,7 +48,7 @@ import { startVersionCheck, consumeUpgradeNotice } from "./version-check.js";
 import { buildFlowRegistry } from "./flow/registry.js";
 import { GuardRegistry } from "./flow/guard.js";
 import { assertNoLegacyGuardTasks, buildGuards } from "./flow/guards.js";
-import type { GuardDeclarations } from "./flow/guard-schema.js";
+import { createLiveGuardSource } from "./flow/guard-config.js";
 import { loadFlowConfig } from "./flow/loader.js";
 import { createFlowTool } from "./flow/flow-tool.js";
 import { startFlowHttpServer } from "./flow/http-server.js";
@@ -362,6 +364,10 @@ async function main() {
   // Elicitation is only meaningful once the client has advertised support
   // during initialize. We lazily probe at call time so the function is bound
   // to whatever the live capabilities are, not a stale snapshot.
+  // A person answers a form when they get to it, not within the SDK's 60
+  // second request default. An answer given after that was discarded with
+  // nothing pressed, and the same question went up again (#1076).
+  const ELICIT_TIMEOUT_MS = 24 * 60 * 60 * 1000;
   const buildElicit = (mcp: McpServer): ElicitFn | undefined => {
     const elicit: ElicitFn = async (params) => {
       const caps = mcp.server.getClientCapabilities();
@@ -373,7 +379,7 @@ async function main() {
           "Connected MCP client did not advertise the `elicitation` capability - cannot obtain a deterministic user approval. Upgrade your client (Claude Code >= 2.1.76) or run the action from a client that supports MCP elicitation.",
         );
       }
-      const result = await mcp.server.elicitInput(params);
+      const result = await mcp.server.elicitInput(params, { timeout: ELICIT_TIMEOUT_MS });
       return result as Awaited<ReturnType<ElicitFn>>;
     };
     // The gate is built before any client has connected, so this function
@@ -407,8 +413,8 @@ async function main() {
     const guard = guardFor(forSession, {
       mode: () => resolveDialogMode({ projectDir: forSession.projectDir, canElicit }).mode,
       probe: () => forSession.guarded.call("list_dialogs", {}),
-      press: (buttonLabel: string) =>
-        forSession.guarded.call("respond_to_dialog", { buttonLabel }),
+      press: (buttonLabel: string, items?: Array<{ index: number; checked: boolean }>) =>
+        forSession.guarded.call("respond_to_dialog", { buttonLabel, ...(items ? { items } : {}) }),
       elicit: () => (canElicit ? ctx.elicit : undefined),
       isConnected: () => forSession.bridge.isConnected,
       // The instance-aware reader, not a second one: it prefers
@@ -503,34 +509,37 @@ async function main() {
       rawBridge: load.surface.session.bridge,
     };
 
-    const projectConfig = loadFlowConfig(load.surface.tools, load.configDir, {
+    const yamlSource = createLiveGuardSource(load.surface.tools, load.configDir, {
       tasks: load.pluginLoad.taskDefs,
       flows: load.pluginLoad.flowDefs,
-    }).config;
-
-    const sources: Array<{ label: string; guards: GuardDeclarations }> = [
+    }, (message) => {
+      console.error(`[ue-mcp] ${load.surface.session.name}: ${message}`);
+    });
+    const sources = [
       ...load.pluginLoad.guardsByPlugin.map((g) => ({ label: g.plugin, guards: g.guards })),
-      { label: "ue-mcp.yml", guards: (projectConfig.guards ?? {}) as GuardDeclarations },
+      yamlSource,
     ];
 
     // A task still named like a guard is fatal, whoever declared it: under the
     // declaration model nothing discovers it, so it would sit in the config
     // gating nothing.
-    assertNoLegacyGuardTasks(Object.keys(projectConfig.tasks ?? {}), { label: "ue-mcp.yml" });
+    assertNoLegacyGuardTasks(Object.keys(yamlSource.config.tasks ?? {}), yamlSource);
     for (const { plugin, taskNames } of load.pluginLoad.taskNamesByPlugin) {
       assertNoLegacyGuardTasks(taskNames, { label: plugin });
     }
 
-    let count = 0;
+    const built = [];
     for (const source of sources) {
       if (Object.keys(source.guards).length === 0) continue;
-      for (const guard of await buildGuards(source.guards, deps, { label: source.label })) {
-        load.surface.session.guards.register(guard);
-        count++;
+      for (const guard of await buildGuards(source.guards, deps, source)) {
+        built.push(guard);
       }
     }
-    if (count > 0) {
-      console.error(`[ue-mcp] ${load.surface.session.name}: ${count} guard(s) registered`);
+    // Publish only after every source has resolved, so retrying a failed build
+    // cannot leave a partial or duplicated guard pipeline behind.
+    for (const guard of built) load.surface.session.guards.register(guard);
+    if (built.length > 0) {
+      console.error(`[ue-mcp] ${load.surface.session.name}: ${built.length} guard(s) registered`);
     }
   };
   for (const load of loads) await buildGuardsFor(load);
@@ -566,9 +575,9 @@ async function main() {
       const load = await buildSessionLoad(session, pkg.version, true);
       applyContextStrategy(load);
       await buildRegistryFor(load);
+      await buildGuardsFor(load);
       perSession.set(session, load);
       surfaces.push(load.surface);
-      await buildGuardsFor(load);
       // The union is what explainMissingAction refuses from, so it has to know
       // about this editor before the first call is routed to it.
       refreshDispatchUnion();
@@ -715,11 +724,14 @@ async function main() {
       const params = routed.params;
       const action = params.action as string;
       const taskName = `${tool.name}.${action}`;
+      // The action actually run: the gateway's target in micro mode.
+      const subject = callSubject(tool, params);
+      const effectiveTask = subject.taskName;
 
       // Nothing below this line runs at one editor: the gate returns null
       // without classifying, so a single-editor server dispatches exactly as
       // it did before targeting existed.
-      const untargeted = gateUntargeted(effectiveTaskName(tool, params), routed.targeted);
+      const untargeted = gateUntargeted(effectiveTask, routed.targeted);
       if (untargeted) {
         return {
           content: withUpgradeNotice([
@@ -735,7 +747,7 @@ async function main() {
 
       // Actions served in this process never reach the bridge, so the bridge
       // boundary cannot refuse them. Same guard, same decision.
-      const preflight = await guard.check(effectiveTaskName(tool, params), "action");
+      const preflight = await guard.check(effectiveTask, "action");
       if (!preflight.allow) {
         return {
           content: withUpgradeNotice([
@@ -745,7 +757,7 @@ async function main() {
         };
       }
 
-      const { action: _, ...taskParams } = params;
+      const taskParams = stripAction(params);
       const flowCtx: FlowContext = {
         bridge: session.guarded,
         project: session.project,
@@ -789,9 +801,9 @@ async function main() {
       const refusal = sessions.size > 1
         ? explainMissingAction(
             dispatchUnion,
-            taskName,
+            effectiveTask,
             session.name,
-            sessionRegistry.listRegistered().includes(taskName),
+            sessionRegistry.listRegistered().includes(effectiveTask),
           )
         : null;
       if (refusal) {
@@ -837,8 +849,8 @@ async function main() {
         const result = await withAssetLocks(
           session.guarded,
           lockingCfg,
-          taskName,
-          taskParams,
+          effectiveTask,
+          subject.params,
           () => task.run(),
           session.lockOwnerId,
         );
@@ -855,10 +867,16 @@ async function main() {
         // busy and suggests a bigger timeoutMs, which is the retry loop this
         // gate exists to end. The task runner returns no data on a throw, so
         // the refusal cannot be recognised from the result: ask the guard.
+        // KEPT, not just tested. This is where the guard decides what to do
+        // about the dialog: hand the text back first, or raise the form. The
+        // returned refusal used to be rebuilt below with guard.refusal(), whose
+        // phase argument defaults to "asking", so every relay was reported as an
+        // ask and the prose claimed a form had gone up when none had.
+        let postRunDecision: GuardDecision | null = null;
         const failedUnderDialog = !result.success
           && !isDialogRefusal(result.data)
-          && !DialogGuard.actionAllowed(effectiveTaskName(tool, params))
-          && (await guard.check(effectiveTaskName(tool, params), "action")).allow === false;
+          && !DialogGuard.actionAllowed(effectiveTask)
+          && (postRunDecision = await guard.check(effectiveTask, "action")).allow === false;
         if (!result.success && !isDialogRefusal(result.data) && !failedUnderDialog) {
           const msg = result.error?.message ?? `Task ${taskName} failed`;
           return {
@@ -874,13 +892,13 @@ async function main() {
         // An allow-listed read still SAYS a dialog is up. get_status is the
         // first call every client makes, and reporting a healthy editor while
         // the game thread is parked is the one answer it must never give.
-        if (DialogGuard.actionAllowed(effectiveTaskName(tool, params))) {
+        if (DialogGuard.actionAllowed(effectiveTask)) {
           // respond_to_dialog may have just cleared it. Nothing re-probes for
           // an allow-listed bridge method (guardCall returns before check, and
           // observe refuses to clear on a modal-safe reply), so this call came
           // back stamped as blocked and told the caller to make the call it had
           // just made.
-          if (effectiveTaskName(tool, params) === "editor.respond_to_dialog" && result.success) {
+          if (effectiveTask === "editor.respond_to_dialog" && result.success) {
             // refresh, NOT check. check applies the mode, so in interactive it
             // raised a form for whatever prompt this answer surfaced and
             // pressed a button on it, unasked, and then threw the decision
@@ -905,13 +923,22 @@ async function main() {
         // Actions allowed through a modal are exempt: reading the dialog and
         // answering it must not come back refused because of the dialog they
         // are about.
-        if (!DialogGuard.actionAllowed(effectiveTaskName(tool, params))) {
+        if (!DialogGuard.actionAllowed(effectiveTask)) {
           const fromPlugin = isDialogRefusal(result.data)
             ? (result.data as Record<string, unknown>)
             : null;
           if (fromPlugin) guard.observe("__refused__", fromPlugin);
           const blocking = guard.current;
           if (blocking) {
+
+            // The guard's OWN decision when it took one, so the phase, the mode
+            // and the prose all describe what actually happened. Only a call that
+            // succeeded and met a dialog anyway has no decision yet.
+            const decision = postRunDecision
+              ?? (await guard.check(effectiveTask, "action"));
+            const refusalForReturn = decision.allow === false
+              ? decision.refusal
+              : guard.refusal(effectiveTask, blocking);
             // A refusal means nothing ran. Anything else means the call had
             // already started when the dialog appeared, so it may have applied
             // part of its work; say so rather than implying it did nothing.
@@ -923,7 +950,7 @@ async function main() {
                   text: JSON.stringify(
                     started
                       ? {
-                          ...guard.refusal(effectiveTaskName(tool, params), blocking),
+                          ...refusalForReturn,
                           partiallyApplied: true,
                           note:
                             `'${taskName}' had already started when the dialog appeared, so it may `
@@ -934,7 +961,7 @@ async function main() {
                           // path it created in here.
                           partialResult: result.data ?? null,
                         }
-                      : guard.refusal(effectiveTaskName(tool, params), blocking),
+                      : refusalForReturn,
                     null,
                     2,
                   ),
@@ -988,7 +1015,7 @@ async function main() {
           if (blocking) {
             return {
               content: withUpgradeNotice([
-                { type: "text" as const, text: JSON.stringify(guard.refusal(effectiveTaskName(tool, params), blocking), null, 2) },
+                { type: "text" as const, text: JSON.stringify(guard.refusal(effectiveTask, blocking), null, 2) },
                 ...attribution(session),
               ]),
               isError: true,
@@ -1019,6 +1046,7 @@ async function main() {
   console.error(`[ue-mcp] ue-mcp.yml loaded - ${Object.keys(initialLoad.config.flows).length} flow(s), ${Object.keys(initialLoad.config.tasks).length} custom task(s)`);
 
   // Config is reloaded on every flow call - edit ue-mcp.yml without restarting.
+  // Guard options track all YAML layers through a separate last-good cache.
   // Resolved from the addressed editor: a flow declared in one project's
   // ue-mcp.yml belongs to that project, and its steps have to dispatch through
   // that project's registry or a step naming an action only that project has

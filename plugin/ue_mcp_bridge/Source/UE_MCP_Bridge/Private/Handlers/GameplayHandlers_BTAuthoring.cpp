@@ -396,8 +396,21 @@ namespace
 	{
 		if (Category == TEXT("composite"))
 		{
-			return RuntimeClass && RuntimeClass->IsChildOf(UBTComposite_SimpleParallel::StaticClass())
-				? UBehaviorTreeGraphNode_SimpleParallel::StaticClass()
+#if UE_MCP_HAS_5_5_API
+			UClass* const SimpleParallelNodeClass = UBehaviorTreeGraphNode_SimpleParallel::StaticClass();
+#else
+			// 5.4 declares UBehaviorTreeGraphNode_SimpleParallel without an
+			// export macro, so its StaticClass() does not link outside
+			// BehaviorTreeEditor. The class is registered like any other, so it
+			// is resolved by path there; a null result falls back to the plain
+			// composite node, which is what the caller got before this branch
+			// existed.
+			UClass* const SimpleParallelNodeClass = FindObject<UClass>(
+				nullptr, TEXT("/Script/BehaviorTreeEditor.BehaviorTreeGraphNode_SimpleParallel"));
+#endif
+			return SimpleParallelNodeClass
+				&& RuntimeClass && RuntimeClass->IsChildOf(UBTComposite_SimpleParallel::StaticClass())
+				? SimpleParallelNodeClass
 				: UBehaviorTreeGraphNode_Composite::StaticClass();
 		}
 		if (Category == TEXT("task"))
@@ -500,8 +513,9 @@ namespace
 	bool MCPBTAApplyProperties(UBTNode* Instance, const TSharedPtr<FJsonObject>& Properties, FString& OutError)
 	{
 		if (!Instance || !Properties.IsValid()) return true;
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Properties->Values)
+		for (const auto& JsonEntry : Properties->Values)
 		{
+			const TPair<FString, TSharedPtr<FJsonValue>> Pair(JsonEntry.Key, JsonEntry.Value);
 			FString WriteError;
 			if (!FGameplayHandlers::WriteBTNodeProperty(Instance, Pair.Key, Pair.Value, WriteError))
 			{
@@ -532,8 +546,9 @@ namespace
 		UClass* NodeClass = Instance->GetClass();
 		UBlackboardData* Blackboard = Tree ? Tree->BlackboardAsset.Get() : nullptr;
 
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Keys->Values)
+		for (const auto& JsonEntry : Keys->Values)
 		{
+			const TPair<FString, TSharedPtr<FJsonValue>> Pair(JsonEntry.Key, JsonEntry.Value);
 			FString KeyName;
 			if (!Pair.Value.IsValid() || !Pair.Value->TryGetString(KeyName))
 			{

@@ -38,6 +38,7 @@ function make(over: Omit<Partial<GuardDeps>, "mode"> & { mode?: DialogMode } = {
     elicit: over.elicit,
     readSnapshot: over.readSnapshot,
     isConnected: over.isConnected,
+    askWaitMs: over.askWaitMs,
   };
   return new DialogGuard(deps);
 }
@@ -226,11 +227,8 @@ describe("the mode decides, and only interactive presses anything", () => {
     const press = vi.fn(async () => ({ success: true }));
     const guard = make({ mode: "interactive", press, elicit: accept("Cancel") });
     guard.note(DIALOG);
-    // First call: the dialog comes back whole and nothing is asked or pressed.
-    const relayed = await relay(guard);
-    expect(relayed.allow).toBe(false);
-    expect(press).not.toHaveBeenCalled();
-    // Second: the form goes up over what the caller has already been given.
+    // One call. This dialog fits a form, so there is no handover round trip
+    // and nothing a caller has to know to repeat.
     const decision = await guard.check("asset.list", "action");
     expect(decision.allow).toBe(true);
     expect(press).toHaveBeenCalledWith("Cancel");
@@ -298,6 +296,65 @@ describe("detection does not depend on somebody making a call", () => {
       expect(guard.current?.title).toBe("Restore Packages");
       // And it blocks, with no call having been refused first.
       expect((await guard.check("project.search_tools", "action")).allow).toBe(false);
+    } finally {
+      guard.stopWatching();
+    }
+  });
+
+  it("does not gate on a prompt the game thread is not parked behind", async () => {
+    // #1118: the Find results window, an undocked panel, a popped-out asset
+    // editor. The plugin reports them so a quit is never sent at an unanswered
+    // question, and they hold nothing, so every call still has to run. Before
+    // this, one of them refused every action - offline ones included - for as
+    // long as it stayed open, with no button that could clear it.
+    const guard = make({
+      readSnapshot: () => ({
+        modal: { title: "Find Results", message: "3 results", buttons: [], blocksGameThread: false },
+        ageSeconds: 0,
+      }),
+      // The editor agrees there is nothing to answer. The point of the case is
+      // that the snapshot no longer contradicts it.
+      probe: async () => empty,
+    });
+    guard.note(DIALOG);
+    guard.startWatching(20);
+    try {
+      expect(guard.current).toBeNull();
+      expect((await guard.check("project.search_tools", "action")).allow).toBe(true);
+    } finally {
+      guard.stopWatching();
+    }
+  });
+
+  it("still gates on a prompt that says it parks the game thread", async () => {
+    const guard = make({
+      readSnapshot: () => ({
+        modal: { title: "Save Content", message: "m", buttons: ["Cancel"], blocksGameThread: true },
+        ageSeconds: 0,
+      }),
+    });
+    guard.startWatching(20);
+    try {
+      expect(guard.current?.title).toBe("Save Content");
+      expect((await guard.check("project.search_tools", "action")).allow).toBe(false);
+    } finally {
+      guard.stopWatching();
+    }
+  });
+
+  it("believes an older plugin that does not say, because silence is not proof of safety", async () => {
+    // The field arrived with #1118. A plugin without it reports the one modal
+    // field it always had, and the conservative reading is the behaviour every
+    // caller already had.
+    const guard = make({
+      readSnapshot: () => ({
+        modal: { title: "Save Content", message: "m", buttons: ["Cancel"] },
+        ageSeconds: 0,
+      }),
+    });
+    guard.startWatching(20);
+    try {
+      expect(guard.current?.title).toBe("Save Content");
     } finally {
       guard.stopWatching();
     }
@@ -429,7 +486,6 @@ describe("a route with nobody to ask never elicits", () => {
     const press = vi.fn(async () => ({ success: true, answered: true }));
     const guard = make({ mode: "interactive", press, elicit: () => elicit as never });
     guard.note(DIALOG);
-    await relay(guard, "level.get_outliner");
     await guard.check("level.get_outliner", "action");
     expect(elicit).toHaveBeenCalled();
   });
@@ -449,7 +505,6 @@ describe("being asked is not the same as having answered", () => {
     const press = vi.fn(async () => ({ success: true, answered: true }));
     const guard = make({ mode: "interactive", press, elicit: () => elicit as never });
     guard.note(DIALOG);
-    await relay(guard);
 
     const first = await guard.check("asset.list", "action");
     expect(first.allow).toBe(false);
@@ -519,13 +574,10 @@ describe("one dialog, one ask, however many callers", () => {
 
     const other = { ...DIALOG, title: "Delete Assets", message: "different" };
     guard.note(DIALOG);
-    // Each dialog is relayed once before it is ever asked about, and they are
-    // relayed separately: the record is keyed on the dialog, so telling the
-    // caller about one must not consume the other's turn.
-    await guard.decideFor("asset.list", DIALOG);
-    await guard.decideFor("asset.list", other);
-    expect(shown).toHaveLength(0);
-
+    // Both fit a form, so each is asked about on the call that meets it. What
+    // matters is that they are asked SEPARATELY: the in-flight ask is keyed on
+    // the dialog, so two concurrent callers seeing different prompts each get
+    // their own form rather than one inheriting the other's answer.
     const a = guard.decideFor("asset.list", DIALOG);
     const b = guard.decideFor("asset.list", other);
     await Promise.all([a, b]);
@@ -798,7 +850,6 @@ describe("who may press the button is the mode's decision, not the allow list's"
       press,
       probe: async () => listing(),
     });
-    await relay(guard2);
     expect((await guard2.check("asset.list", "action")).allow).toBe(true);
     expect(press).toHaveBeenCalledWith("Cancel");
   });
@@ -853,13 +904,14 @@ describe("the elicitation form leads with the question, not the boilerplate", ()
         return { action: "decline" };
       }) as never,
     });
-    await relay(guard);
     await guard.check("asset.list", "action");
-    const [first, second] = seen.split("\n");
-    expect(first).toContain("Save Content");
-    expect(second).toContain("Select the assets to save.");
-    // Flattened, so one line carries the question rather than one package path.
-    expect(second).toContain("/Game/A");
+    const lines = seen.split(String.fromCharCode(10));
+    expect(lines[0]).toContain("Save Content");
+    // The question is the SECOND line, the last one a collapsing client is
+    // guaranteed to show.
+    expect(lines[1]).toContain("Select the assets to save.");
+    // The packages follow it a line each, rather than flattened into it.
+    expect(seen).toContain("/Game/A");
   });
 });
 
@@ -905,7 +957,6 @@ describe("dismissing the form is not the end of the session", () => {
       }) as never,
     });
 
-    await relay(guard);
     await guard.check("asset.list", "action");
     expect(forms).toHaveLength(1);
 
@@ -916,7 +967,6 @@ describe("dismissing the form is not the end of the session", () => {
     // then asked about, exactly as the first was. Forgetting only the asked-once
     // record would ask about a dialog the caller was never given.
     phase = "second";
-    await relay(guard);
     await guard.check("asset.list", "action");
     expect(forms, "the second dialog never reached the person").toHaveLength(2);
     expect(forms[1]).toContain("Delete Assets");
@@ -963,13 +1013,210 @@ describe("the handover is skipped for a client that renders the whole message", 
     expect(forms[0]).toContain("Save Content");
   });
 
-  it("still hands it over first for a client nobody has checked", async () => {
+  it("still hands a BIG dialog over first for a client nobody has checked", async () => {
+    // Two conditions now, not one: the client collapses long messages AND this
+    // message is long enough to be collapsed.
+    const big = {
+      ...DIALOG,
+      message: ["Select Content to Save"]
+        .concat(Array.from({ length: 40 }, (_, n) => `/Game/Pkg/Asset_${n}`))
+        .join(String.fromCharCode(10)),
+    };
     const forms: string[] = [];
-    const guard = make({ mode: "interactive", elicit: elicitAs("some-new-agent", forms) });
-    guard.note(DIALOG);
+    // The probe is authoritative, so a case about THIS dialog has to serve it.
+    const guard = make({
+      mode: "interactive",
+      elicit: elicitAs("some-new-agent", forms),
+      probe: async () => ({ dialogs: [big] }),
+    });
+    guard.note(big);
     await guard.check("asset.list", "action");
     expect(forms, "an unchecked client must not be assumed to render").toHaveLength(0);
     await guard.check("asset.list", "action");
     expect(forms).toHaveLength(1);
+  });
+
+  it("asks an unchecked client immediately when the dialog fits a form", async () => {
+    // The handover leaves raising the form to whoever calls again, which is
+    // not something to depend on. A prompt small enough to render whole is put
+    // to the person on the spot, whatever the client.
+    const forms: string[] = [];
+    const guard = make({ mode: "interactive", elicit: elicitAs("some-new-agent", forms) });
+    guard.note(DIALOG);
+    await guard.check("asset.list", "action");
+    expect(forms, "the person was not asked on the call that met the dialog").toHaveLength(1);
+  });
+});
+
+describe("a dialog that asks a question per item", () => {
+  const SAVE_ITEMS = {
+    title: "Save Content",
+    message: "Select Content to Save",
+    buttons: ["Save Selected", "Don't Save", "Cancel"],
+    choices: DIALOG.choices,
+    items: [
+      { index: 0, label: "Asset", cells: ["Asset", "File", "Type"], checked: true },
+      { index: 1, label: "L_Test", cells: ["L_Test", "/Game/Maps/L_Test", "/Script/Engine.World"], checked: true },
+      { index: 2, label: "M_Rock", cells: ["M_Rock", "/Game/Mat/M_Rock", "/Script/Engine.Material"], checked: true },
+    ],
+  };
+
+  it("offers the tickable rows as one multi-select, without the select-all header", async () => {
+    let schema: any;
+    const guard = make({
+      mode: "interactive",
+      probe: async () => ({ dialogs: [SAVE_ITEMS] }),
+      elicit: () => (async (req: any) => {
+        schema = req.requestedSchema;
+        return { action: "decline" };
+      }) as never,
+    });
+
+    await guard.check("asset.list", "action");
+
+    // One field holding the two real rows, keyed by index, titled by the asset.
+    expect(schema.properties.items).toMatchObject({ type: "array", title: "Assets", default: ["item_1", "item_2"] });
+    expect(schema.properties.button.title).toBe("Submission");
+    expect(schema.properties.items.items.anyOf).toEqual([
+      { const: "item_1", title: "L_Test  /Game/Maps/L_Test" },
+      { const: "item_2", title: "M_Rock  /Game/Mat/M_Rock" },
+    ]);
+    // No field per row: that is what some clients drew as a page per asset.
+    expect(Object.keys(schema.properties)).toEqual(["items", "button"]);
+    // The buttons are still the decision.
+    expect(schema.properties.button.enum).toContain("Save Selected");
+  });
+
+  it("sends what the person ticked WITH the button, in one press", async () => {
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    const guard = make({
+      mode: "interactive",
+      press,
+      probe: async () => ({ dialogs: [SAVE_ITEMS] }),
+      elicit: () => (async () => ({
+        action: "accept",
+        content: { button: "Save Selected", items: ["item_1"] },
+      })) as never,
+    });
+
+    await guard.check("asset.list", "action");
+
+    expect(press).toHaveBeenCalledWith("Save Selected", [
+      { index: 1, checked: true },
+      { index: 2, checked: false },
+    ]);
+  });
+
+  it("leaves every row as it was when the answer carries no list", async () => {
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    const guard = make({
+      mode: "interactive",
+      press,
+      probe: async () => ({ dialogs: [SAVE_ITEMS] }),
+      elicit: () => (async () => ({ action: "accept", content: { button: "Save Selected" } })) as never,
+    });
+
+    await guard.check("asset.list", "action");
+
+    expect(press).toHaveBeenCalledWith("Save Selected", [
+      { index: 1, checked: true },
+      { index: 2, checked: true },
+    ]);
+  });
+
+  it("falls back to a boolean per row when the client refuses the multi-select", async () => {
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    const schemas: any[] = [];
+    const guard = make({
+      mode: "interactive",
+      press,
+      probe: async () => ({ dialogs: [SAVE_ITEMS] }),
+      elicit: () => (async (req: any) => {
+        schemas.push(req.requestedSchema);
+        if (req.requestedSchema.properties.items) throw new Error("unsupported schema");
+        return { action: "accept", content: { button: "Save Selected", item_1: false, item_2: true } };
+      }) as never,
+    });
+
+    await guard.check("asset.list", "action");
+
+    expect(schemas).toHaveLength(2);
+    expect(schemas[1].properties.item_1).toMatchObject({ type: "boolean", title: "L_Test", default: true });
+    expect(press).toHaveBeenCalledWith("Save Selected", [
+      { index: 1, checked: false },
+      { index: 2, checked: true },
+    ]);
+  });
+
+  it("presses with one argument when the dialog has nothing to tick", async () => {
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    const guard = make({ mode: "interactive", press, elicit: accept("Cancel") });
+    guard.note(DIALOG);
+
+    await guard.check("asset.list", "action");
+
+    expect(press).toHaveBeenCalledWith("Cancel");
+  });
+});
+
+describe("an answer that arrives after the call stopped waiting (#1076)", () => {
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  it("is still pressed", async () => {
+    // stop_editor gave up waiting, the person answered minutes later, and the
+    // answer went nowhere: the modal stayed up and they had to answer again.
+    const answer = deferred<unknown>();
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    const guard = make({
+      mode: "interactive",
+      press,
+      askWaitMs: 5,
+      elicit: () => (async () => answer.promise) as never,
+    });
+
+    const decision = await guard.check("asset.list", "action");
+    expect(decision.allow).toBe(false);
+    expect(press).not.toHaveBeenCalled();
+
+    answer.resolve({ action: "accept", content: { button: "Cancel" } });
+    await vi.waitFor(() => expect(press).toHaveBeenCalledWith("Cancel"));
+  });
+
+  it("raises one form, not one per call, while it is open", async () => {
+    const answer = deferred<unknown>();
+    const elicit = vi.fn(async () => answer.promise);
+    const guard = make({ mode: "interactive", askWaitMs: 5, elicit: () => elicit as never });
+
+    await guard.check("asset.list", "action");
+    await guard.check("asset.list", "action");
+
+    expect(elicit).toHaveBeenCalledTimes(1);
+    answer.resolve({ action: "decline" });
+  });
+
+  it("is not pressed on a different dialog that came up meanwhile", async () => {
+    const answer = deferred<unknown>();
+    const press = vi.fn(async () => ({ success: true, answered: true }));
+    let title = "Save Content";
+    const guard = make({
+      mode: "interactive",
+      press,
+      askWaitMs: 5,
+      probe: async () => listing(title),
+      elicit: () => (async () => answer.promise) as never,
+    });
+
+    await guard.check("asset.list", "action");
+    title = "Message Log";
+    answer.resolve({ action: "accept", content: { button: "Cancel" } });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(press).not.toHaveBeenCalled();
   });
 });

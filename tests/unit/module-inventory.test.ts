@@ -88,6 +88,7 @@ const PER_SESSION: Record<string, string> = {
   "flow/guard.ts": "One guard registry per session; a project's guards do not veto another's calls.",
   "flow/guarded-bridge.ts": "Wraps one session's bridge in that session's guards.",
   "flow/guards.ts": "Builds pipeline guards from what a plugin or a project declared.",
+  "flow/guard-config.ts": "Owns one session's last valid YAML guard declarations, merged from its project and user-global config layers.",
   "flow/guard-schema.ts": "What a guard declaration is, shared by the manifest and ue-mcp.yml.",
   "flow/loader.ts": "Loads each project's own ue-mcp.yml.",
   "flow/git-snapshot.ts": "Snapshots the repository holding one project, through its bridge.",
@@ -104,6 +105,7 @@ const PER_SESSION: Record<string, string> = {
 const SESSION_INDEPENDENT: Record<string, string> = {
   "action-class.ts": "The verb lexicon's reading of an action NAME, for the actions this package does not declare; the same answer in every editor.",
   "action-verbs.ts": "The verb lists themselves. A leaf with no imports and no state.",
+  "routing-params.ts": "The dispatcher's parameter names. A leaf with no imports and no state.",
   "action-effects.ts": "Indexes whichever tool graph is published for the whole server; the union across sessions is what it reads, and an action's effect does not change with the editor it runs in.",
   "lock-owner.ts": "The process-wide fallback lock owner id. A session mints its own through this and holds it itself.",
   "offline.ts": "Classifies whichever tool graph it is handed as offline or editor-bound, and builds the editor-down message from a context handed to it; holds nothing per editor.",

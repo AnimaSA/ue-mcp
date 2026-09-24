@@ -52,7 +52,7 @@
 #include "Animation/AnimSequenceBase.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
-#include "StructUtils/InstancedStruct.h"
+#include "MCPEngineCompat.h"
 #include "UObject/Package.h"
 #include "Misc/PackageName.h"
 #include "Runtime/Launch/Resources/Version.h"
@@ -66,7 +66,11 @@
 #include "Dom/JsonValue.h"
 
 
-#define UE_MCP_HAS_POSESEARCH_DATABASE_ASSET_API (ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 4))
+// UPoseSearchDatabase's GetNumAnimationAssets / GetDatabaseAnimationAsset pair
+// is 5.5 and newer. 5.4 exposes the clip list as the AnimationAssets array of
+// FInstancedStruct with GetAnimationAssetBase, which is what the #else arms
+// below are written against.
+#define UE_MCP_HAS_POSESEARCH_DATABASE_ASSET_API (ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5))
 
 #if UE_MCP_HAS_5_8_API
 static TSharedPtr<FJsonObject> AnimationVectorToJson(const FVector& Value)
@@ -407,7 +411,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::CreateStateMachine(const TSharedPtr<F
 	}
 
 	// Create the state machine container node in the AnimGraph
-	UAnimGraphNode_StateMachine* SMNode = NewObject<UAnimGraphNode_StateMachine>(TargetGraph);
+	UAnimGraphNode_StateMachine* SMNode = NewObject<UAnimGraphNode_StateMachine>(TargetGraph, NAME_None, RF_Transactional);
 	TargetGraph->AddNode(SMNode, false, false);
 	SMNode->CreateNewGuid();
 	SMNode->PostPlacedNewNode();  // This creates the EditorStateMachineGraph sub-graph
@@ -508,7 +512,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::AddState(const TSharedPtr<FJsonObject
 	}
 
 	// Create state node
-	UAnimStateNode* NewState = NewObject<UAnimStateNode>(SMGraph);
+	UAnimStateNode* NewState = NewObject<UAnimStateNode>(SMGraph, NAME_None, RF_Transactional);
 	SMGraph->AddNode(NewState, false, false);
 	NewState->CreateNewGuid();
 	NewState->PostPlacedNewNode();
@@ -637,7 +641,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::AddTransition(const TSharedPtr<FJsonO
 	}
 
 	// Create transition node
-	UAnimStateTransitionNode* TransNode = NewObject<UAnimStateTransitionNode>(SMGraph);
+	UAnimStateTransitionNode* TransNode = NewObject<UAnimStateTransitionNode>(SMGraph, NAME_None, RF_Transactional);
 	SMGraph->AddNode(TransNode, false, false);
 	TransNode->CreateNewGuid();
 	TransNode->PostPlacedNewNode();
@@ -787,7 +791,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::SetStateAnimation(const TSharedPtr<FJ
 	{
 		if (!SeqPlayer)
 		{
-			SeqPlayer = NewObject<UAnimGraphNode_SequencePlayer>(StateGraph);
+			SeqPlayer = NewObject<UAnimGraphNode_SequencePlayer>(StateGraph, NAME_None, RF_Transactional);
 			StateGraph->AddNode(SeqPlayer, false, false);
 			SeqPlayer->CreateNewGuid();
 			SeqPlayer->PostPlacedNewNode();
@@ -799,7 +803,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::SetStateAnimation(const TSharedPtr<FJ
 	{
 		if (!BSPlayer)
 		{
-			BSPlayer = NewObject<UAnimGraphNode_BlendSpacePlayer>(StateGraph);
+			BSPlayer = NewObject<UAnimGraphNode_BlendSpacePlayer>(StateGraph, NAME_None, RF_Transactional);
 			StateGraph->AddNode(BSPlayer, false, false);
 			BSPlayer->CreateNewGuid();
 			BSPlayer->PostPlacedNewNode();
@@ -1155,7 +1159,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::SetTransitionCondition(const TSharedP
 	ResultPin->BreakAllPinLinks();
 
 	// Author: VariableGet(bool) -> [optional NOT] -> bCanEnterTransition.
-	UK2Node_VariableGet* GetNode = NewObject<UK2Node_VariableGet>(TransGraph);
+	UK2Node_VariableGet* GetNode = NewObject<UK2Node_VariableGet>(TransGraph, NAME_None, RF_Transactional);
 	TransGraph->AddNode(GetNode, false, false);
 	GetNode->VariableReference.SetSelfMember(FName(*VariableName));
 	GetNode->CreateNewGuid();
@@ -1186,7 +1190,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::SetTransitionCondition(const TSharedP
 		UFunction* NotFunc = UKismetMathLibrary::StaticClass()->FindFunctionByName(FName(TEXT("Not_PreBool")));
 		if (NotFunc)
 		{
-			UK2Node_CallFunction* NotNode = NewObject<UK2Node_CallFunction>(TransGraph);
+			UK2Node_CallFunction* NotNode = NewObject<UK2Node_CallFunction>(TransGraph, NAME_None, RF_Transactional);
 			TransGraph->AddNode(NotNode, false, false);
 			NotNode->SetFromFunction(NotFunc);
 			NotNode->CreateNewGuid();
@@ -1546,6 +1550,31 @@ TSharedPtr<FJsonValue> FAnimationHandlers::CreateIKRig(const TSharedPtr<FJsonObj
 
 // ─── #93  read_ik_rig ───────────────────────────────────────────────
 
+// The IK rig's retarget root bone, whatever the accessor is called.
+//
+// 5.4 spells it GetRetargetRoot(); later engines renamed the same accessor over
+// the same FName to GetPelvis(). Which engine did the rename is not something
+// this file has to know: the first overload drops out of the overload set when
+// GetPelvis does not exist, and the second when GetRetargetRoot does not, so
+// whichever the engine has is the one that gets called.
+template <typename RigType>
+static auto MCPIKRigRetargetRootBoneImpl(const RigType* Rig, int) -> decltype(Rig->GetPelvis())
+{
+	return Rig->GetPelvis();
+}
+
+template <typename RigType>
+static auto MCPIKRigRetargetRootBoneImpl(const RigType* Rig, long) -> decltype(Rig->GetRetargetRoot())
+{
+	return Rig->GetRetargetRoot();
+}
+
+template <typename RigType>
+static FName MCPIKRigRetargetRootBone(const RigType* Rig)
+{
+	return Rig ? MCPIKRigRetargetRootBoneImpl(Rig, 0) : NAME_None;
+}
+
 TSharedPtr<FJsonValue> FAnimationHandlers::ReadIKRig(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath;
@@ -1606,7 +1635,7 @@ TSharedPtr<FJsonValue> FAnimationHandlers::ReadIKRig(const TSharedPtr<FJsonObjec
 	// moves the whole character. Omitting them meant a caller inspecting a rig
 	// could not tell whether the root was set at all, and had to open the
 	// editor to find out.
-	Result->SetStringField(TEXT("retargetRoot"), IKRig->GetPelvis().ToString());
+	Result->SetStringField(TEXT("retargetRoot"), MCPIKRigRetargetRootBone(IKRig).ToString());
 	if (RigSkeleton.BoneNames.Num() > 0)
 	{
 		Result->SetStringField(TEXT("rootBone"), RigSkeleton.BoneNames[0].ToString());
@@ -2432,7 +2461,8 @@ TSharedPtr<FJsonValue> FAnimationHandlers::BuildPoseSearchIndex(const TSharedPtr
 	const ERequestAsyncBuildFlag Flag = bWait
 		? (ERequestAsyncBuildFlag::NewRequest | ERequestAsyncBuildFlag::WaitForCompletion)
 		: ERequestAsyncBuildFlag::NewRequest;
-#if UE_MCP_HAS_POSESEARCH_DATABASE_ASSET_API
+	// RequestAsyncBuildIndex returns EAsyncBuildIndexResult on 5.4 through 5.8
+	// alike; only the clip-list accessors moved, and they are gated separately.
 	const EAsyncBuildIndexResult Result = FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, Flag);
 
 	FString ResultStr;
@@ -2443,10 +2473,6 @@ TSharedPtr<FJsonValue> FAnimationHandlers::BuildPoseSearchIndex(const TSharedPtr
 		case EAsyncBuildIndexResult::InProgress: ResultStr = TEXT("InProgress"); bSuccess = true; break;
 		case EAsyncBuildIndexResult::Failed:     ResultStr = TEXT("Failed"); break;
 	}
-#else
-	const bool bSuccess = FAsyncPoseSearchDatabasesManagement::RequestAsyncBuildIndex(Database, Flag);
-	const FString ResultStr = bSuccess ? TEXT("Success") : TEXT("Failed");
-#endif
 
 	UEditorAssetLibrary::SaveLoadedAsset(Database);
 

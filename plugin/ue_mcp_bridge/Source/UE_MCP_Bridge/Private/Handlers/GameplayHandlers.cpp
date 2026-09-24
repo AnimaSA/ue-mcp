@@ -13,7 +13,13 @@
 #include "StateTreeExecutionContext.h"
 #include "StateTreeEditorData.h"
 #include "StateTreeSchema.h"
+#if UE_MCP_HAS_5_5_API
 #include "StateTreeEditingSubsystem.h"
+#else
+// 5.4 has no editing subsystem; FStateTreeCompiler is the compile entry point
+// there and lives in the editor module this plugin already links.
+#include "StateTreeCompiler.h"
+#endif
 #include "StateTreeCompilerLog.h"
 #include "HandlerStateTreeSchema.h"
 #include "AssetToolsModule.h"
@@ -132,6 +138,7 @@ void FGameplayHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	// mapping context, the live action value, and the audit.
 	Registry.RegisterHandler(TEXT("read_input_action"), &ReadInputAction);
 	Registry.RegisterHandler(TEXT("set_action_triggers"), &SetActionTriggers);
+	Registry.RegisterHandler(TEXT("set_player_mappable_settings"), &SetPlayerMappableSettings);
 	Registry.RegisterHandler(TEXT("apply_mapping_context"), &ApplyMappingContext);
 	Registry.RegisterHandler(TEXT("remove_mapping_context"), &RemoveMappingContext);
 	Registry.RegisterHandler(TEXT("get_action_value"), &GetActionValue);
@@ -1302,7 +1309,12 @@ TSharedPtr<FJsonValue> FGameplayHandlers::CreateStateTree(const TSharedPtr<FJson
 		MCPStateTreeSchema::AttachSchema(StateTree, Schema.SchemaClass);
 
 	FStateTreeCompilerLog Log;
+#if UE_MCP_HAS_5_5_API
 	const bool bCompiled = UStateTreeEditingSubsystem::CompileStateTree(StateTree, Log);
+#else
+	FStateTreeCompiler Compiler(Log);
+	const bool bCompiled = Compiler.Compile(*StateTree);
+#endif
 	StateTree->MarkPackageDirty();
 
 	SaveAssetPackage(StateTree);

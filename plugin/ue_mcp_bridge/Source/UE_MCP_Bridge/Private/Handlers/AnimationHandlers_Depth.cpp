@@ -282,7 +282,17 @@ TSharedPtr<FJsonValue> FAnimationHandlers::SetStateMachineEntry(const TSharedPtr
 			TEXT("Recreate it with animation(create_state_machine)."), *SMName));
 	}
 
+#if UE_MCP_HAS_5_5_API
 	UEdGraphPin* EntryPin = Entry->GetOutputPin();
+#else
+	// 5.4's UAnimStateEntryNode has no GetOutputPin(); the entry node allocates
+	// exactly one output pin, which is the same pin that accessor returns.
+	UEdGraphPin* EntryPin = nullptr;
+	for (UEdGraphPin* Pin : Entry->Pins)
+	{
+		if (Pin && Pin->Direction == EGPD_Output) { EntryPin = Pin; break; }
+	}
+#endif
 	if (!EntryPin)
 	{
 		return MCPError(TEXT("The state machine's entry node has no output pin."));
@@ -1001,8 +1011,9 @@ TSharedPtr<FJsonValue> FAnimationHandlers::AddNotifyState(const TSharedPtr<FJson
 	if (Params->TryGetObjectField(TEXT("notifyProperties"), NotifyProperties)
 		&& NotifyProperties && (*NotifyProperties).IsValid())
 	{
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& Entry : (*NotifyProperties)->Values)
+		for (const auto& JsonEntry : (*NotifyProperties)->Values)
 		{
+			const TPair<FString, TSharedPtr<FJsonValue>> Entry(JsonEntry.Key, JsonEntry.Value);
 			FProperty* Property = StateClass->FindPropertyByName(FName(*Entry.Key));
 			if (!Property)
 			{

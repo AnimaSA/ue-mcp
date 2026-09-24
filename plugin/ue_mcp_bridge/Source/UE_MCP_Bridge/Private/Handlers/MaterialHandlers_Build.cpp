@@ -175,8 +175,9 @@ TSharedPtr<FJsonValue> FMaterialHandlers::BuildMaterial(const TSharedPtr<FJsonOb
 	//    typo in the set never leaves a half-built graph behind. ─────────────
 	TArray<FMaterialBuildSlot> Slots;
 	TArray<FString> Warnings;
-	for (const TPair<FString, TSharedPtr<FJsonValue>>& Entry : (*TexturesObj)->Values)
+	for (const auto& JsonEntry : (*TexturesObj)->Values)
 	{
+		const TPair<FString, TSharedPtr<FJsonValue>> Entry(JsonEntry.Key, JsonEntry.Value);
 		FMaterialBuildSlot Slot;
 		Slot.Key = Entry.Key;
 		if (!Entry.Value.IsValid() || !Entry.Value->TryGetString(Slot.TexturePath) || Slot.TexturePath.IsEmpty())
@@ -316,7 +317,13 @@ TSharedPtr<FJsonValue> FMaterialHandlers::BuildMaterial(const TSharedPtr<FJsonOb
 		}
 		// A UDIM set cannot be built without virtual texturing, so it samples
 		// as virtual whether or not the flag has been round-tripped yet.
+#if UE_MCP_HAS_5_5_API
 		if (Slot.Texture->RequiresVirtualTexturing())
+#else
+		// 5.4 has no RequiresVirtualTexturing; a multi-block source is the
+		// condition that forces it.
+		if (UdimBlocks > 1)
+#endif
 		{
 			bVirtualTexture = true;
 		}
