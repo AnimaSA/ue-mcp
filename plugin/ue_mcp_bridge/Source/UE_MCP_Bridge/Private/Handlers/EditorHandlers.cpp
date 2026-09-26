@@ -30,6 +30,10 @@
 #include "Framework/Docking/TabManager.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "ISettingsModule.h"
+#include "ISessionInfo.h"
+#include "ISessionInstanceInfo.h"
+#include "ISessionManager.h"
+#include "ISessionServicesModule.h"
 #include "Interfaces/IMainFrameModule.h"
 #include "Modules/ModuleManager.h"
 #include "Misc/ConfigCacheIni.h"
@@ -241,6 +245,7 @@ void FEditorHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 	Registry.RegisterHandler(TEXT("get_build_status"), &GetBuildStatus);
 	Registry.RegisterHandler(TEXT("pie_control"), &PieControl);
 	Registry.RegisterHandler(TEXT("capture_screenshot"), &CaptureScreenshot);
+	Registry.RegisterHandler(TEXT("capture_pie_child_screenshot"), &CapturePIEChildScreenshot);
 	Registry.RegisterHandler(TEXT("set_viewport_camera"), &SetViewportCamera);
 	Registry.RegisterHandler(TEXT("undo"), &Undo);
 	Registry.RegisterHandler(TEXT("redo"), &Redo);
@@ -2288,6 +2293,123 @@ TSharedPtr<FJsonValue> FEditorHandlers::CaptureScreenshot(const TSharedPtr<FJson
 	Result->SetStringField(TEXT("rollbackNote"), bOverwrote
 		? TEXT("No bridge call deletes a file from disk, and a file was already at that path when the request was queued. Capture to a fresh path when a flow may need to roll back.")
 		: TEXT("No bridge call deletes a file from disk, so the captured image cannot be removed again. The renderer also writes it after this response is sent, so there is nothing to act on at rollback time."));
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FEditorHandlers::CapturePIEChildScreenshot(const TSharedPtr<FJsonObject>& Params)
+{
+	// Multiprocess PIE children with Run Under One Process off join the
+	// "Play in Standalone Game" messaging session. ISessionInstanceInfo has no
+	// PID getter, but FApp::GetInstanceName() is "<ComputerName>-<PID>", so the
+	// instance name carries the process ID.
+	double ProcessIdValue = 0.0;
+	if (!Params->TryGetNumberField(TEXT("processId"), ProcessIdValue)
+		|| ProcessIdValue < 1.0
+		|| !FMath::IsNearlyEqual(ProcessIdValue, FMath::RoundToDouble(ProcessIdValue)))
+	{
+		return MCPError(TEXT("'processId' must be a positive integer: the OS process ID of the multiprocess PIE child"));
+	}
+	const uint32 ProcessId = static_cast<uint32>(ProcessIdValue);
+
+	FString Filename;
+	if (auto Err = RequireString(Params, TEXT("filename"), Filename)) return Err;
+	FPaths::NormalizeFilename(Filename);
+	if (FPaths::IsRelative(Filename))
+	{
+		return MCPError(TEXT("'filename' must be an absolute path because the child resolves relative paths against its own working directory"));
+	}
+	if (!Filename.EndsWith(TEXT(".png"), ESearchCase::IgnoreCase))
+	{
+		return MCPError(TEXT("'filename' must end in .png"));
+	}
+	for (TCHAR Character : Filename)
+	{
+		if (FChar::IsWhitespace(Character))
+		{
+			return MCPError(TEXT("'filename' cannot contain whitespace because HighResShot splits its arguments on whitespace"));
+		}
+	}
+	if (IFileManager::Get().FileExists(*Filename))
+	{
+		return MCPError(TEXT("'filename' already exists; refusing to overwrite so polling for the file cannot mistake an old image for this capture"));
+	}
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+
+	TSharedPtr<ISessionManager> Manager =
+		FModuleManager::LoadModuleChecked<ISessionServicesModule>(TEXT("SessionServices")).GetSessionManager();
+	if (!Manager.IsValid())
+	{
+		return MCPError(TEXT("Session manager unavailable: no messaging bus in this editor"));
+	}
+
+	// PlayLevel gives multiprocess PIE children this session name.
+	static const FString SessionName = TEXT("Play in Standalone Game");
+	const FString Suffix = FString::Printf(TEXT("-%u"), ProcessId);
+	TArray<TSharedPtr<ISessionInfo>> Sessions;
+	Manager->GetSessions(Sessions);
+
+	TArray<FString> Seen;
+	TArray<TSharedPtr<ISessionInstanceInfo>> Matches;
+	for (const TSharedPtr<ISessionInfo>& Session : Sessions)
+	{
+		if (!Session.IsValid() || Session->GetSessionName() != SessionName)
+		{
+			continue;
+		}
+
+		TArray<TSharedPtr<ISessionInstanceInfo>> Instances;
+		Session->GetInstances(Instances);
+		for (const TSharedPtr<ISessionInstanceInfo>& Instance : Instances)
+		{
+			if (!Instance.IsValid())
+			{
+				continue;
+			}
+
+			const FString Name = Instance->GetInstanceName();
+			const FString Type = Instance->GetInstanceType();
+			Seen.Add(FString::Printf(TEXT("%s(%s)"), *Name, *Type));
+			if (Name.EndsWith(Suffix) && Type == TEXT("Game"))
+			{
+				Matches.Add(Instance);
+			}
+		}
+	}
+
+	if (Matches.Num() == 0)
+	{
+		return MCPError(FString::Printf(
+			TEXT("No 'Game' instance with process ID %u in session '%s' yet. Instances are discovered asynchronously after the session manager's first ping, so retry. Seen: [%s]"),
+			ProcessId, *SessionName, *FString::Join(Seen, TEXT(", "))));
+	}
+	if (Matches.Num() > 1)
+	{
+		return MCPError(FString::Printf(
+			TEXT("Found %d 'Game' instances with process ID %u in session '%s'. Seen: [%s]"),
+			Matches.Num(), ProcessId, *SessionName, *FString::Join(Seen, TEXT(", "))));
+	}
+
+	const TSharedPtr<ISessionInstanceInfo>& Match = Matches[0];
+	if (!Match->IsAuthorized())
+	{
+		return MCPError(FString::Printf(
+			TEXT("Child instance '%s' did not authorize this user and would reject the command."),
+			*Match->GetInstanceName()));
+	}
+
+	const FString Command = FString::Printf(TEXT("HighResShot 1 filename=%s"), *Filename);
+	Match->ExecuteCommand(Command);
+
+	auto Result = MCPSuccess();
+	Result->SetStringField(TEXT("sessionName"), SessionName);
+	Result->SetStringField(TEXT("instanceId"), Match->GetInstanceId().ToString(EGuidFormats::DigitsWithHyphens));
+	Result->SetStringField(TEXT("instanceName"), Match->GetInstanceName());
+	Result->SetStringField(TEXT("instanceType"), Match->GetInstanceType());
+	Result->SetNumberField(TEXT("processId"), ProcessId);
+	Result->SetStringField(TEXT("deviceName"), Match->GetDeviceName());
+	Result->SetStringField(TEXT("filename"), Filename);
+	Result->SetStringField(TEXT("command"), Command);
+	Result->SetStringField(TEXT("note"), TEXT("The child writes the PNG asynchronously; poll for the file."));
 	return MCPResult(Result);
 }
 

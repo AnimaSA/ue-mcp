@@ -199,6 +199,8 @@ public class UE_MCP_Bridge : ModuleRules
 				"Projects",
 				"PythonScriptPlugin",
 				"Sequencer",
+				// ISessionManager: capture_pie_child_screenshot reaches multiprocess PIE children.
+				"SessionServices",
 				"Settings",
 				"SkeletalMeshEditor",
 				"SkeletalMeshDescription",

@@ -155,6 +155,9 @@ const OVERRIDES: Readonly<Record<string, ActionClass>> = {
   // Repaints the viewport. Nothing about the editor, the project on disk or
   // the process changes; it is the visual equivalent of a read.
   "editor.redraw_viewport": "read",
+  // Has a multiprocess PIE child HighResShot itself. Its only write is the
+  // caller-named PNG, which is the result, so it reads (see ActionEffect).
+  "editor.capture_pie_child_screenshot": "read",
   // Pure reads whose verb is not in the lexicon.
   "editor.get_undo_state": "read",
   "asset.read_skeletal_mesh_build_settings": "read",
