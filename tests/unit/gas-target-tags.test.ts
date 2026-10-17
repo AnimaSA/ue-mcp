@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { gasTool } from "../../src/tools/gas.js";
-import type { ToolContext } from "../../src/types.js";
+import type { ToolContext } from "../../src/core/types.js";
 
 function bridgeContext() {
   const call = vi.fn().mockResolvedValue({ success: true });

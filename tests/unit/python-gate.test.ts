@@ -17,15 +17,18 @@ import {
   MIN_REASON_LENGTH,
   evaluateGate,
   gateRefusalMessage,
-  knownRulings,
+
   parseRulings,
   resetRulings,
   ruledOutKey,
   type GateCandidate,
-} from "../../src/python-gate.js";
+} from "../../src/dispatch/python-gate.js";
 import { editorTool } from "../../src/tools/editor.js";
-import { resetAllWorkarounds } from "../../src/workaround-tracker.js";
-import type { IBridge, ToolContext } from "../../src/types.js";
+import { resetAllWorkarounds } from "../../src/dispatch/workaround-tracker.js";
+import { PLUGIN_UPGRADE_POINTER } from "../../src/bridge/bridge.js";
+import { ALL_TOOLS } from "../../src/tools.js";
+import type { IBridge } from "../../src/bridge/bridge.js";
+import type { ToolContext } from "../../src/core/types.js";
 
 const CANDIDATES: GateCandidate[] = [
   { tool: "editor", action: "invoke_function", description: "Call a UFUNCTION", score: 9 },
@@ -148,8 +151,7 @@ describe("evaluateGate (#960)", () => {
     const a = { session: { key: "c:/proj/alpha" } };
     const b = { session: { key: "c:/proj/beta" } };
     evaluateGate(CANDIDATES, [{ action: "invoke_function", reason: REASON }], a);
-    expect(knownRulings(a).has("invoke_function")).toBe(true);
-    expect(knownRulings(b).has("invoke_function")).toBe(false);
+    expect(evaluateGate(CANDIDATES, undefined, a).unresolved.map((c) => c.action)).toEqual(["set_property"]);
     expect(evaluateGate(CANDIDATES, undefined, b).unresolved).toHaveLength(2);
   });
 });
@@ -172,6 +174,31 @@ describe("gateRefusalMessage", () => {
   });
 });
 
+describe("candidates the running plugin does not register (#1167)", () => {
+  const absent = (c: GateCandidate) => c.action === "invoke_function";
+
+  it("does not require a ruling for them", () => {
+    const verdict = evaluateGate(CANDIDATES, undefined, { session: { key: "c:/proj/absent" } }, absent);
+    expect(verdict.unresolved.map((c) => c.action)).toEqual(["set_property"]);
+    expect(verdict.notInPlugin.map((c) => c.action)).toEqual(["invoke_function"]);
+    expect(verdict.ruledOutTemplate.map((e) => e.action)).toEqual(["asset(set_property)"]);
+  });
+
+  it("lists them apart with the upgrade pointer", () => {
+    const verdict = evaluateGate(CANDIDATES, undefined, { session: { key: "c:/proj/absent2" } }, absent);
+    const message = gateRefusalMessage("call a function", CANDIDATES, verdict);
+    expect(message).toContain("Advertised but not in the running plugin");
+    expect(message).toContain("editor(invoke_function)");
+    expect(message).toContain(PLUGIN_UPGRADE_POINTER);
+    expect(message).toContain("Still need a reason for: asset(set_property).");
+  });
+
+  it("passes the gate when every candidate is absent", () => {
+    const verdict = evaluateGate(CANDIDATES, undefined, { session: { key: "c:/proj/absent3" } }, () => true);
+    expect(verdict.unresolved).toEqual([]);
+  });
+});
+
 describe("editor.execute_python end to end", () => {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const bridge = {
@@ -189,6 +216,7 @@ describe("editor.execute_python end to end", () => {
     bridge,
     project: {} as ToolContext["project"],
     session: { key: "c:/proj/e2e" },
+    getToolGraph: () => ALL_TOOLS,
   } as unknown as ToolContext;
 
   const run = (params: Record<string, unknown>): Promise<Record<string, unknown>> =>
@@ -239,6 +267,48 @@ describe("editor.execute_python end to end", () => {
         (blocked.needReasonFor as string[]).map(ruledOutKey),
       );
       for (const action of outstanding) expect(alreadyDone.has(action)).toBe(false);
+    }
+  });
+
+  it("excludes candidates whose bridge method the running plugin lacks (#1167)", async () => {
+    const summary = "invoke a ufunction on an actor component";
+    const first = await run({ code: "print(1)", taskSummary: summary });
+    const candidates = (first.candidates as GateCandidate[]).map((c) => `${c.tool}(${c.action})`);
+    expect(candidates.length).toBeGreaterThan(0);
+    resetRulings();
+
+    // A plugin that registers every advertised method except the first
+    // bridge-backed candidate's.
+    const graph = ALL_TOOLS;
+    const methodOf = (qualified: string): string | undefined => {
+      const [tool, action] = qualified.replace(")", "").split("(");
+      const spec = graph.find((t) => t.name === tool)?.actions[action];
+      return spec?.kind === "bridge" ? spec.bridge : undefined;
+    };
+    const target = candidates.find((c) => methodOf(c));
+    expect(target).toBeDefined();
+    const dropped = methodOf(target!)!;
+    const registered = graph
+      .flatMap((t) => Object.values(t.actions))
+      .flatMap((spec) => (spec.kind === "bridge" ? [spec.bridge] : []))
+      .filter((m) => m !== dropped);
+    const lagging = {
+      ...ctx,
+      bridge: { ...bridge, capabilities: { protocolVersion: 2, legacy: false, actions: registered } },
+      getToolGraph: () => graph,
+    } as unknown as ToolContext;
+
+    const result = (await editorTool.actions.execute_python.handler!(lagging, {
+      code: "print(1)",
+      taskSummary: summary,
+    })) as Record<string, unknown>;
+    if (result.blocked) {
+      expect(result.needReasonFor as string[]).not.toContain(target);
+      expect(result.notInRunningPlugin as string[]).toContain(target);
+      expect(result.upgrade).toBe(PLUGIN_UPGRADE_POINTER);
+    } else {
+      // The absent method was the only candidate, so nothing was owed.
+      expect(candidates).toEqual([target]);
     }
   });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { editorTool } from "../../src/tools/editor.js";
-import type { ToolContext } from "../../src/types.js";
+import type { ToolContext } from "../../src/core/types.js";
 
 function makeContext() {
   const call = vi.fn().mockResolvedValue({ success: true, action: "start" });
@@ -21,12 +21,11 @@ describe("editor(start_vr_preview)", () => {
     expect(call).toHaveBeenCalledWith(
       "pie_control",
       {
-        action: "start",
+        pieAction: "start",
         vrPreview: true,
         waitForAssetRegistry: false,
         assetRegistryTimeoutSeconds: 45,
       },
-      undefined,
     );
   });
 
@@ -43,7 +42,7 @@ describe("editor(start_vr_preview)", () => {
     expect(call).toHaveBeenCalledWith(
       "pie_control",
       {
-        action: "start",
+        pieAction: "start",
         waitForAssetRegistry: false,
         assetRegistryTimeoutSeconds: 45,
       },

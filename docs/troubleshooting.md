@@ -183,6 +183,14 @@ The C++ bridge links against many UE modules. If compilation fails:
 
 3. **Rebuild from clean.** Delete `<Project>/Plugins/UE_MCP_Bridge/Binaries/` and `<Project>/Plugins/UE_MCP_Bridge/Intermediate/`, then rebuild.
 
+### build_project fails with LNK1104 and no editor is running
+
+**Symptom:** `editor(build_project)` fails, the output has `LINK : fatal error LNK1104: cannot open file '...UnrealEditor-<Module>.dll'`, and the accelerator line before it says the file is `being used by another process. - ...CrashReportClientEditor.exe`.
+
+**Cause:** an editor of this project crashed, and its crash reporter is still running with the project's module DLLs open.
+
+**Fix:** run `editor(action="stop_editor")`, then build again. With no editor of this project running, the stop ends the crash reporter that holds the project's binaries and reports it under `crashReporters`. The build's own error names the file and the process holding it, under `lockedOutputs`, so a holder that is something else is named too.
+
 ### Plugin not loading
 
 If the editor starts but the bridge doesn't appear in the Output Log:
@@ -280,9 +288,9 @@ Then quit and relaunch your MCP client so it spawns the updated server.
 
 Different from the case above. Here the version is correct - `ue-mcp doctor` shows latest, the server is up to date - but a fix that changes **editor behavior** (a dialog being auto-cancelled, an actor placed wrong, anything the C++ plugin does) still happens.
 
-Cause: the bridge's editor-side half is a C++ plugin shipped as source. Your editor runs the **compiled** version of it, and a plain `ue-mcp update` neither deploys the new source into your project nor recompiles it. The version `doctor` reports is the npm/server half, so it looks up to date while the loaded plugin is stale. The fix never reaches the editor.
+Cause: the bridge's editor-side half is a C++ plugin shipped as source. Your editor runs the **compiled** version of it, and `ue-mcp update` run outside the project directory, or run by a version older than 1.3.10, neither deploys the new source into your project nor recompiles it. The version `doctor` reports is the npm/server half, so it looks up to date while the loaded plugin is stale. The fix never reaches the editor.
 
-Fix: rebuild the plugin, then restart the editor so the new binary loads.
+Fix: from the project directory, with the editor closed, rebuild the plugin, then restart the editor so the new binary loads.
 
 ```bash
 ue-mcp update --build

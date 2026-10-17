@@ -57,6 +57,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Getting Started: getting-started.md
+  - Studio: studio.md
   - Architecture: architecture.md
   - Tool Reference: tool-reference.md
   - Control Rig Animation: control-rig-animation.md
@@ -72,8 +73,6 @@ nav:
     - Layout Diagnostics: runtime-widget-layout-diagnostics.md
   - Flows:
     - flows.md
-    - Journal: journal.md
-    - Skill Packs: skill-packs.md
   - Plugins:
     - plugins.md
     - Registry (plugins.ue-mcp.com): https://plugins.ue-mcp.com

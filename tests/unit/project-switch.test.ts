@@ -14,10 +14,10 @@ import { WebSocketServer } from "ws";
 import yaml from "js-yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { EditorBridge, type BridgeTarget, type IBridge } from "../../src/bridge.js";
-import { ProjectContext } from "../../src/project.js";
+import { EditorBridge, type BridgeTarget, type IBridge } from "../../src/bridge/bridge.js";
+import { ProjectContext } from "../../src/config/project.js";
 import { projectTool } from "../../src/tools/project.js";
-import { switchProject, isTargetDiverged } from "../../src/project-switch.js";
+import { switchProject, isTargetDiverged } from "../../src/sessions/project-switch.js";
 
 async function fakeEditor(name: string): Promise<{
   port: number;
