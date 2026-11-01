@@ -35,7 +35,7 @@ export const niagaraTool: ToolDef = categoryTool(
     set_module_enabled:    specBp("mutate", "Enable or disable a module in place. A disabled module keeps its node, its inputs and its stack position and is skipped at compile time, which makes this the reversible way to test whether a module is causing a behaviour. Already in that state returns alreadySet.", "set_niagara_module_enabled"),
     compile:        specBp("mutate", "Force a real compile of a system and report what the translator said, per script: scriptName, usage, status (NCS_UpToDate | NCS_UpToDateWithWarnings | NCS_Error | ...), errorMsg and every compile event with its severity and the node and pin guid that produced it, plus a top-level compiled boolean and a flat errors[]. This is the assertion a graph edit has to survive. validate answers whether the system EMITS, which a malformed script can still pass, and get_compiled_hlsl returns success without compiling anything at all on a CPU-sim emitter. The call blocks until the compile settles, because an asynchronous one hands back the previous compile's status. force (default true) recompiles even when nothing looks dirty, which is the case a graph edit that left change tracking untouched produces.", "compile_niagara_system"),
     validate:       specBp("read", "Verify gate: does this system actually emit? Reports per emitter whether it is enabled and has a spawn module + an enabled renderer. valid=false means empty shell.", "validate_niagara_system"),
-    spawn:          specBp("mutate", "Spawn VFX as a transient component (GC's before offscreen capture). For a findable preview use spawn_actor. Scale is three separate keys, scaleX/scaleY/scaleZ, not a vector object; autoDestroy defaults to false.", "spawn_niagara_at_location"),
+    spawn:          specBp("mutate", "Spawn VFX on a new NiagaraActor host of its own, never on an existing actor. The rollback deletes that host by actorPath and nothing else. Scale is three separate keys, scaleX/scaleY/scaleZ, not a vector object; autoDestroy=true destroys the host when the system finishes (default false). spawn_actor is the same host without scale or autoDestroy.", "spawn_niagara_at_location"),
     spawn_actor:    specBp("mutate", "Spawn a PERSISTENT, labeled NiagaraActor in the editor world (findable, re-activatable, survives capture - unlike spawn). Assigns the system and activates unless activate=false (#537).", "spawn_niagara_actor"),
     reactivate:     specBp("mutate", "Reset + reactivate the NiagaraComponent on a placed actor (replay a burst before capturing) (#537/#983).", "reactivate_niagara"),
     set_parameter:  specBp("mutate", "Set a user parameter on the NiagaraComponent of a placed actor. parameterType selects how the value is read: float, int and bool take `value`; vector takes valueX/valueY/valueZ, which are separate keys rather than a `value` object because that is what the handler reads. Reports previousValue and rolls back to it.", "set_niagara_parameter"),
@@ -62,6 +62,8 @@ export const niagaraTool: ToolDef = categoryTool(
     set_static_switch:   specBp("mutate", "Set static switch value on a module's function call node.", "set_niagara_static_switch"),
     create_module_from_hlsl: specBp("mutate", "Create a NiagaraScript module backed by a custom HLSL node. inputs/outputs are [{name,type}].", "create_niagara_module_from_hlsl"),
     create_scratch_module:  specBp("mutate", "Create empty Niagara scratch module. inputs/outputs are [{name,type}] (#185).", "create_scratch_module"),
+    capture_sim_cache:   specBp("mutate", "Record per-frame particle attributes off a placed actor's NiagaraComponent into an in-memory NiagaraSimCache, GPU emitters included, in the editor world or PIE. Returns simCachePath, frames, and per emitter its numInstancesPerFrame and attributeNames (bare names: Position, Velocity, Age). frames > 1 advances the simulation one tickDelta between frames. The component must be active. Read the values with read_sim_cache.", "capture_niagara_sim_cache"),
+    read_sim_cache:      specBp("read", "Read particle attributes from a captured sim cache frame. Returns numInstances for the frame and the emitter layout; per attribute found, count, components, the first `limit` values and per-component min/max/avg over every instance. Names may be bare (Age) or qualified (Particles.Age). A name not in the layout fails the call and names the readable ones; an attribute in the layout on a zero-instance frame reports count 0 with a note, so an empty frame and a wrong name never look the same.", "read_niagara_sim_cache"),
     batch: {
       kind: "handler",
       effect: "mutate",
@@ -133,6 +135,6 @@ export const niagaraTool: ToolDef = categoryTool(
     // registration. A key listed again below is shared with hand-written
     // actions, and tests/unit/handler-specs.test.ts holds the two to one type.
     ...specSchema,
-    ops: z.array(z.record(z.unknown())).optional().describe("For batch: [{action, params}]"),
+    ops: z.array(z.record(z.string(), z.unknown())).optional().describe("For batch: [{action, params}]"),
   },
 );

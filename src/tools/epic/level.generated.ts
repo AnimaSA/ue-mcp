@@ -14,19 +14,19 @@ import type { ActionSpec } from "../../core/types.js";
 import { bp } from "../../surface/category-tool.js";
 
 const S_epic_add_component = {"properties":{"owner":{"type":"object","properties":{"refPath":{}}},"component_type":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["owner","component_type","name"]} as const;
-const S_epic_add_cone = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"height":{"type":"number"},"local_transform":{"type":"object"}},"required":["actor","name"]} as const;
-const S_epic_add_cube = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"dimensions":{"type":"object"},"local_transform":{"type":"object"}},"required":["actor","name"]} as const;
-const S_epic_add_cylinder = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"height":{"type":"number"},"local_transform":{"type":"object"}},"required":["actor","name"]} as const;
-const S_epic_add_sphere = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"local_transform":{"type":"object"}},"required":["actor","name"]} as const;
+const S_epic_add_cone = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"height":{"type":"number"},"local_transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["actor","name"]} as const;
+const S_epic_add_cube = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"dimensions":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"local_transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["actor","name"]} as const;
+const S_epic_add_cylinder = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"height":{"type":"number"},"local_transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["actor","name"]} as const;
+const S_epic_add_sphere = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"radius":{"type":"number"},"local_transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["actor","name"]} as const;
 const S_epic_add_tag = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"tag":{"type":"string"}},"required":["actor","tag"]} as const;
-const S_epic_add_to_scene_from_asset = {"properties":{"asset_path":{"type":"string"},"name":{"type":"string"},"xform":{"type":"object"},"parent":{"type":"object","properties":{"refPath":{}}},"snap_to_ground":{"type":"boolean"}},"required":["asset_path","name","xform"]} as const;
-const S_epic_add_to_scene_from_class = {"properties":{"actor_type":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"xform":{"type":"object"},"parent":{"type":"object","properties":{"refPath":{}}},"snap_to_ground":{"type":"boolean"}},"required":["actor_type","name","xform"]} as const;
+const S_epic_add_to_scene_from_asset = {"properties":{"asset_path":{"type":"string"},"name":{"type":"string"},"xform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"parent":{"type":"object","properties":{"refPath":{}}},"snap_to_ground":{"type":"boolean"}},"required":["asset_path","name","xform"]} as const;
+const S_epic_add_to_scene_from_class = {"properties":{"actor_type":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"xform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"parent":{"type":"object","properties":{"refPath":{}}},"snap_to_ground":{"type":"boolean"}},"required":["actor_type","name","xform"]} as const;
 const S_epic_can_edit = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_commit_level_instance = {"properties":{"level_instance":{"type":"object","properties":{"refPath":{}}},"discard":{"type":"boolean"}},"required":["level_instance"]} as const;
-const S_epic_create_level_instance = {"properties":{"level_path":{"type":"string"},"name":{"type":"string"},"xform":{"type":"object"},"parent":{"type":"object","properties":{"refPath":{}}}},"required":["level_path","name","xform"]} as const;
+const S_epic_create_level_instance = {"properties":{"level_path":{"type":"string"},"name":{"type":"string"},"xform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"parent":{"type":"object","properties":{"refPath":{}}}},"required":["level_path","name","xform"]} as const;
 const S_epic_delete_folder = {"properties":{"folder_path":{"type":"string"}},"required":["folder_path"]} as const;
 const S_epic_edit_level_instance = {"properties":{"level_instance":{"type":"object","properties":{"refPath":{}}}},"required":["level_instance"]} as const;
-const S_epic_find_actors = {"properties":{"root":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"actor_type":{"type":"object","properties":{"refPath":{}}},"tag":{"type":"string"},"bounds":{"type":"object"},"collision_channels":{"type":"array"}},"required":["name","tag","collision_channels"]} as const;
+const S_epic_find_actors = {"properties":{"root":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"actor_type":{"type":"object","properties":{"refPath":{}}},"tag":{"type":"string"},"bounds":{"type":"object","properties":{"min":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"max":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"isValid":{"type":"boolean"}}},"collision_channels":{"type":"array","items":{"type":"string","enum":["ObjectTypeQuery1","ObjectTypeQuery2","ObjectTypeQuery3","ObjectTypeQuery4","ObjectTypeQuery5","ObjectTypeQuery6","ObjectTypeQuery7","ObjectTypeQuery8","ObjectTypeQuery9","ObjectTypeQuery10","ObjectTypeQuery11","ObjectTypeQuery12","ObjectTypeQuery13","ObjectTypeQuery14","ObjectTypeQuery15","ObjectTypeQuery16","ObjectTypeQuery17","ObjectTypeQuery18","ObjectTypeQuery19","ObjectTypeQuery20","ObjectTypeQuery21","ObjectTypeQuery22","ObjectTypeQuery23","ObjectTypeQuery24","ObjectTypeQuery25","ObjectTypeQuery26","ObjectTypeQuery27","ObjectTypeQuery28","ObjectTypeQuery29","ObjectTypeQuery30","ObjectTypeQuery31","ObjectTypeQuery32","ObjectTypeQuery33","ObjectTypeQuery34","ObjectTypeQuery35","ObjectTypeQuery36","ObjectTypeQuery37","ObjectTypeQuery38","ObjectTypeQuery39","ObjectTypeQuery40","ObjectTypeQuery41","ObjectTypeQuery42","ObjectTypeQuery43","ObjectTypeQuery44","ObjectTypeQuery45","ObjectTypeQuery46","ObjectTypeQuery47","ObjectTypeQuery48","ObjectTypeQuery49","ObjectTypeQuery50","ObjectTypeQuery51","ObjectTypeQuery52","ObjectTypeQuery53","ObjectTypeQuery54","ObjectTypeQuery55","ObjectTypeQuery56","ObjectTypeQuery57","ObjectTypeQuery58","ObjectTypeQuery59","ObjectTypeQuery60","ObjectTypeQuery61","ObjectTypeQuery62","ObjectTypeQuery63","ObjectTypeQuery64"]}}},"required":["name","tag","collision_channels"]} as const;
 const S_epic_get_actor_bounds = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_get_actor_transform = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_get_actors_in_folder = {"properties":{"folder_path":{"type":"string"},"recursive":{"type":"boolean"}},"required":["folder_path"]} as const;
@@ -42,18 +42,18 @@ const S_epic_get_tags = {"properties":{"actor":{"type":"object","properties":{"r
 const S_epic_has_tag = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"tag":{"type":"string"}},"required":["actor","tag"]} as const;
 const S_epic_is_checked_out = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_load_level = {"properties":{"level_path":{"type":"string"}},"required":["level_path"]} as const;
-const S_epic_look_at = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"target":{"type":"object"}},"required":["actor","target"]} as const;
-const S_epic_merge_actors = {"properties":{"actors":{"type":"array"},"output_path":{"type":"string"},"name":{"type":"string"},"destroy_source_actors":{"type":"boolean"}},"required":["actors","output_path","name"]} as const;
+const S_epic_look_at = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"target":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"required":["actor","target"]} as const;
+const S_epic_merge_actors = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"output_path":{"type":"string"},"name":{"type":"string"},"destroy_source_actors":{"type":"boolean"}},"required":["actors","output_path","name"]} as const;
 const S_epic_remove_component = {"properties":{"component":{"type":"object","properties":{"refPath":{}}}},"required":["component"]} as const;
 const S_epic_remove_from_scene = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_remove_tag = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"tag":{"type":"string"}},"required":["actor","tag"]} as const;
 const S_epic_rename_folder = {"properties":{"old_path":{"type":"string"},"new_path":{"type":"string"}},"required":["old_path","new_path"]} as const;
 const S_epic_save_actor = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}}},"required":["actor"]} as const;
 const S_epic_set_actor_folder = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"folder_path":{"type":"string"}},"required":["actor","folder_path"]} as const;
-const S_epic_set_actor_transform = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"xform":{"type":"object"},"worldspace":{"type":"boolean"}},"required":["actor","xform"]} as const;
+const S_epic_set_actor_transform = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"xform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"worldspace":{"type":"boolean"}},"required":["actor","xform"]} as const;
 const S_epic_set_label = {"properties":{"actor":{"type":"object","properties":{"refPath":{}}},"label":{"type":"string"}},"required":["actor","label"]} as const;
 const S_epic_set_parent_component = {"properties":{"component":{"type":"object","properties":{"refPath":{}}},"parent":{"type":"object","properties":{"refPath":{}}}},"required":["component"]} as const;
-const S_epic_trace_world = {"properties":{"start":{"type":"object"},"end":{"type":"object"}},"required":["start","end"]} as const;
+const S_epic_trace_world = {"properties":{"start":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"end":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"required":["start","end"]} as const;
 
 /** 41 wrapped engine tools routed to the `level` category. */
 export const actions: Record<string, ActionSpec> = {
@@ -266,37 +266,37 @@ export const actions: Record<string, ActionSpec> = {
 
 /** The parameters those actions accept, declared so the MCP layer stops stripping them. */
 export const schema: Record<string, z.ZodType> = {
-  actor: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  actor_type: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  actor: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  actor_type: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   actors: z.array(z.unknown()).optional(),
   asset_path: z.string().optional(),
-  bounds: z.record(z.unknown()).optional(),
+  bounds: z.record(z.string(), z.unknown()).optional(),
   collision_channels: z.array(z.unknown()).optional(),
-  component: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  component_type: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  component: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  component_type: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   destroy_source_actors: z.boolean().optional(),
-  dimensions: z.record(z.unknown()).optional(),
+  dimensions: z.record(z.string(), z.unknown()).optional(),
   discard: z.boolean().optional(),
-  end: z.record(z.unknown()).optional(),
+  end: z.record(z.string(), z.unknown()).optional(),
   folder_path: z.string().optional(),
   height: z.number().optional(),
   label: z.string().optional(),
-  level_instance: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  level_instance: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   level_path: z.string().optional(),
-  local_transform: z.record(z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
+  local_transform: z.record(z.string(), z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
   name: z.string().optional(),
   new_path: z.string().optional(),
   old_path: z.string().optional(),
   output_path: z.string().optional(),
-  owner: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  parent: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  owner: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  parent: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   radius: z.number().optional(),
   recursive: z.boolean().optional(),
-  root: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  root: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   snap_to_ground: z.boolean().optional(),
-  start: z.record(z.unknown()).optional(),
+  start: z.record(z.string(), z.unknown()).optional(),
   tag: z.string().optional(),
-  target: z.record(z.unknown()).optional(),
+  target: z.record(z.string(), z.unknown()).optional(),
   worldspace: z.boolean().optional(),
-  xform: z.record(z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
+  xform: z.record(z.string(), z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
 };

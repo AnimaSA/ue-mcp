@@ -25,7 +25,7 @@ import { ROUTING_PARAM_NAMES } from "./routing-params.js";
 import type { ActionEffectSource, ActionSpec, ToolDef } from "../core/types.js";
 import { paramZod, type ParamSpec, type ValueForm } from "./handler-spec.js";
 import type { ActionClass } from "./action-class.js";
-import { epicForwardedParams } from "./epic-input.js";
+import { epicForwardedParams, epicPropZod } from "./epic-input.js";
 
 /** A readable schema summary, not a substitute for runtime validation. */
 export interface ValueSchema {
@@ -125,18 +125,21 @@ export interface ActionSchema {
 /* ── zod introspection ─────────────────────────────────────────────── */
 
 interface ZodDef {
-  typeName?: string;
+  type?: string;
   innerType?: z.ZodTypeAny;
-  schema?: z.ZodTypeAny;
-  type?: z.ZodTypeAny;
+  in?: z.ZodTypeAny;
+  out?: z.ZodTypeAny;
+  element?: z.ZodTypeAny;
+  entries?: Record<string, unknown>;
   values?: unknown[];
   options?: z.ZodTypeAny[];
-  defaultValue?: () => unknown;
+  discriminator?: string;
+  defaultValue?: unknown;
   valueType?: z.ZodTypeAny;
 }
 
 function defOf(schema: z.ZodTypeAny): ZodDef {
-  return (schema as unknown as { _def: ZodDef })._def ?? {};
+  return (schema as unknown as { _zod?: { def?: ZodDef } })._zod?.def ?? {};
 }
 
 /**
@@ -159,16 +162,22 @@ function unwrap(schema: z.ZodTypeAny): {
   // cycle would otherwise hang the server rather than fail a call.
   for (let i = 0; i < 16; i++) {
     const def = defOf(cur);
-    const name = def.typeName;
-    if (name === "ZodOptional" || name === "ZodNullable") {
+    const name = def.type;
+    let next: z.ZodTypeAny | undefined;
+    if (name === "optional" || name === "nullable") {
       optional = true;
-    } else if (name === "ZodDefault") {
+      next = def.innerType;
+    } else if (name === "default" || name === "prefault") {
       optional = true;
-      if (dflt === undefined && typeof def.defaultValue === "function") dflt = def.defaultValue();
-    } else if (name !== "ZodEffects" && name !== "ZodBranded" && name !== "ZodReadonly") {
+      if (dflt === undefined) dflt = def.defaultValue;
+      next = def.innerType;
+    } else if (name === "readonly") {
+      next = def.innerType;
+    } else if (name === "pipe") {
+      next = def.in && defOf(def.in).type === "transform" ? def.out : def.in;
+    } else {
       break;
     }
-    const next = def.innerType ?? def.schema;
     if (!next) break;
     cur = next;
     description = description ?? cur.description;
@@ -179,27 +188,27 @@ function unwrap(schema: z.ZodTypeAny): {
 /** A short, agent-readable name for a zod type. */
 function typeName(schema: z.ZodTypeAny): string {
   const def = defOf(schema);
-  switch (def.typeName) {
-    case "ZodString": return "string";
-    case "ZodNumber": return ((def as { checks?: Array<{ kind: string }> }).checks)?.some((c) => c.kind === "int") ? "integer" : "number";
-    case "ZodBoolean": return "boolean";
-    case "ZodUnknown": case "ZodAny": return "any";
-    case "ZodEnum": return "enum";
-    case "ZodLiteral": return "literal";
-    case "ZodRecord": return "object";
-    case "ZodObject": return "object";
-    case "ZodArray": {
-      const el = def.type;
+  switch (def.type) {
+    case "string": return "string";
+    case "number": return (schema as z.ZodNumber).isInt ? "integer" : "number";
+    case "boolean": return "boolean";
+    case "unknown": case "any": return "any";
+    case "enum": return "enum";
+    case "literal": return "literal";
+    case "record": return "object";
+    case "object": return "object";
+    case "array": {
+      const el = def.element;
       return el ? `${typeName(unwrap(el).inner)}[]` : "array";
     }
-    case "ZodUnion": {
+    case "union": {
+      // Every option of a tagged union is an object; `discriminator` says which field picks it.
+      if (def.discriminator) return "object";
       const opts = def.options ?? [];
       const names = [...new Set(opts.map((o) => typeName(unwrap(o).inner)))];
       return names.join("|") || "union";
     }
-    // Every option of a tagged union is an object; `discriminator` says which field picks it.
-    case "ZodDiscriminatedUnion": return "object";
-    default: return def.typeName ? def.typeName.replace(/^Zod/, "").toLowerCase() : "unknown";
+    default: return def.type ?? "unknown";
   }
 }
 
@@ -233,15 +242,15 @@ function specParamTypeName(param: ParamSpec): string {
 /** Allowed values for an enum, or a union made entirely of string literals. */
 function enumValues(schema: z.ZodTypeAny): string[] | undefined {
   const def = defOf(schema);
-  if (def.typeName === "ZodEnum" && Array.isArray(def.values)) {
-    return def.values.map((v) => String(v));
+  if (def.type === "enum" && def.entries) {
+    return Object.values(def.entries).map((v) => String(v));
   }
-  if (def.typeName === "ZodUnion" && Array.isArray(def.options)) {
+  if (def.type === "union" && !def.discriminator && Array.isArray(def.options)) {
     const literals: string[] = [];
     for (const opt of def.options) {
       const od = defOf(unwrap(opt).inner);
-      if (od.typeName !== "ZodLiteral") return undefined;
-      literals.push(String((od as unknown as { value: unknown }).value));
+      if (od.type !== "literal" || od.values?.length !== 1) return undefined;
+      literals.push(String(od.values[0]));
     }
     return literals.length > 0 ? literals : undefined;
   }
@@ -251,9 +260,10 @@ function enumValues(schema: z.ZodTypeAny): string[] | undefined {
 function numberBounds(schema: z.ZodTypeAny): { minimum?: number; maximum?: number } {
   if (!(schema instanceof z.ZodNumber)) return {};
   const out: { minimum?: number; maximum?: number } = {};
-  for (const check of schema._def.checks) {
-    if (check.kind === "min") out.minimum = check.value;
-    if (check.kind === "max") out.maximum = check.value;
+  for (const check of schema._zod.def.checks ?? []) {
+    const cd = check._zod.def as { check: string; value?: number; inclusive?: boolean };
+    if (cd.check === "greater_than") out.minimum = cd.value;
+    if (cd.check === "less_than") out.maximum = cd.value;
   }
   return out;
 }
@@ -273,13 +283,12 @@ function valueSchema(schema: z.ZodTypeAny, depth = 0): ValueSchema {
       [name, valueSchema(child as z.ZodTypeAny, depth + 1)],
     ));
   } else if (inner instanceof z.ZodArray) {
-    result.items = valueSchema(inner.element, depth + 1);
+    result.items = valueSchema(inner.element as z.ZodTypeAny, depth + 1);
   } else if (inner instanceof z.ZodRecord) {
-    result.items = valueSchema(inner.valueSchema, depth + 1);
+    result.items = valueSchema(inner.valueType as z.ZodTypeAny, depth + 1);
   } else if (inner instanceof z.ZodUnion) {
-    result.variants = inner.options.map((option: z.ZodTypeAny) => valueSchema(option, depth + 1));
-  } else if (inner instanceof z.ZodDiscriminatedUnion) {
-    result.discriminator = inner.discriminator;
+    const def = defOf(inner);
+    if (def.discriminator) result.discriminator = def.discriminator;
     result.variants = (inner.options as z.ZodTypeAny[]).map((option) => valueSchema(option, depth + 1));
   }
   return result;
@@ -741,6 +750,78 @@ export function forwardedParams(spec: ActionSpec): string[] {
   return [...names];
 }
 
+/** The keys one action accepts, and the names its refusal lists. */
+export interface ActionAccepts {
+  keys: ReadonlySet<string>;
+  takes: readonly string[];
+}
+
+/** The refusal for keys an action does not read. */
+export function undeclaredMessage(action: string, unknown: readonly string[], accepts: ActionAccepts): string {
+  return `${action} does not take ${unknown.join(", ")}; it takes `
+    + `${accepts.takes.length ? accepts.takes.join(", ") : "no parameters"}, so the call was not sent. `
+    + `project(action="describe_action") lists what it takes.`;
+}
+
+const acceptsCache = new WeakMap<ActionSpec, ActionAccepts | null>();
+
+/**
+ * The keys an action reads, when they can be known, so an undeclared one is
+ * refused instead of dropped (#1336). A spec'd action's names and aliases; a
+ * wrapped engine tool's schema; an in-process handler's Params clause plus
+ * the keys it reads, unless its bag escapes to code that cannot be scanned.
+ */
+export function actionAccepts(spec: ActionSpec): ActionAccepts | undefined {
+  if (acceptsCache.has(spec)) return acceptsCache.get(spec) ?? undefined;
+  const found = computeAccepts(spec);
+  acceptsCache.set(spec, found ?? null);
+  return found;
+}
+
+function computeAccepts(spec: ActionSpec): ActionAccepts | undefined {
+  if (spec.paramSpec) {
+    const takes = spec.paramSpec.map((p) => p.name);
+    return { keys: new Set([...takes, ...spec.paramSpec.flatMap((p) => p.aliases ?? [])]), takes };
+  }
+  if (spec.kind === "bridge" && spec.epicTool) {
+    const takes = epicForwardedParams(spec.epicSchema);
+    return { keys: new Set([...takes, "input", "inputJson", "assetPath", "path"]), takes };
+  }
+  if (spec.kind !== "handler" || handlerBagEscapes(spec.handler)) return undefined;
+  const takes = [...new Set([
+    ...parseParams(spec.description ?? "").params.map((p) => p.name),
+    ...forwardedParams(spec),
+  ])];
+  return { keys: new Set(takes), takes };
+}
+
+/**
+ * Whether a handler hands its parameter bag to code a source scan cannot
+ * follow (a spread, a call, a rest pattern, a function declaration), so the
+ * keys it reads are not knowable from here.
+ */
+function handlerBagEscapes(fn: (...args: never[]) => unknown): boolean {
+  let src: string;
+  try {
+    src = fn.toString();
+  } catch {
+    return true;
+  }
+  const arrow = /^\s*(?:async\s*)?\(([^)]*)\)\s*=>/.exec(src) ?? /^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/.exec(src);
+  if (!arrow) return true;
+  const args = arrow[1].split(",").map((s) => s.trim()).filter(Boolean);
+  if (args.length < 2) return false;
+  const bag = args[1];
+  if (bag.startsWith("{")) return bag.includes("...");
+  if (!/^[A-Za-z_$][\w$]*$/.test(bag)) return true;
+  const body = src.slice(arrow[0].length);
+  const name = bag.replace(/\$/g, "\\$");
+  const uses = [...body.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "g"))]
+    // `other.p` is another object's property; `...p` is a spread, which escapes.
+    .filter((m) => !(body[m.index! - 1] === "." && body.slice(m.index! - 3, m.index!) !== "..."));
+  return uses.some((m) => !/^\s*(?:\?\.|\.|\[\s*["'])/.test(body.slice(m.index! + m[0].length)));
+}
+
 /* ── the schema itself ─────────────────────────────────────────────── */
 
 /** Routing instructions the dispatcher consumes and strips before a handler
@@ -835,16 +916,20 @@ export function actionSchema(tool: ToolDef, action: string): ActionSchema {
       });
       continue;
     }
+    // A wrapped engine tool's recorded property carries its own item fields and
+    // enums, which the category's shared key cannot (#1281).
+    const epicProp = spec.kind === "bridge" ? spec.epicSchema?.properties?.[name] : undefined;
+    const own = epicProp ? valueSchema(epicPropZod(epicProp)) : undefined;
     params.push({
-      ...valueSchema(schema),
+      ...(own ?? valueSchema(schema)),
       name,
-      type: typeName(inner),
+      type: own ? own.type : typeName(inner),
       // The description's `?` marker wins: it is per-action, whereas the
       // category shape has to declare nearly everything optional to let its
       // other actions through.
       required: doc ? group === undefined && !doc.optional : !optional,
       description: paramDoc,
-      enumValues: enumValues(inner),
+      enumValues: own ? own.enumValues : enumValues(inner),
       default: dflt,
       sources,
       alternativeGroup: group,

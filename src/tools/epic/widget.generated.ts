@@ -16,11 +16,11 @@ import { bp } from "../../surface/category-tool.js";
 const S_epic_add_uicomponent = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"widgetName":{"type":"string"},"componentClass":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint","widgetName","componentClass"]} as const;
 const S_epic_add_widget = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"widgetClass":{"type":"object","properties":{"refPath":{}}},"widgetDisplayName":{"type":"string"},"parentWidget":{"type":"object","properties":{"refPath":{}}},"childIndex":{"type":"integer"}},"required":["widgetBlueprint","widgetClass","widgetDisplayName"]} as const;
 const S_epic_bind_to_event_property = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"eventName":{"type":"string"},"propertyName":{"type":"string"},"propertyClass":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint","eventName","propertyName","propertyClass"]} as const;
-const S_epic_click = {"properties":{"ref":{"type":"string"},"button":{"type":"string"},"doubleClick":{"type":"boolean"},"modifiers":{"type":"object"}},"required":["ref"]} as const;
+const S_epic_click = {"properties":{"ref":{"type":"string"},"button":{"type":"string"},"doubleClick":{"type":"boolean"},"modifiers":{"type":"object","properties":{"bShift":{"type":"boolean"},"bCtrl":{"type":"boolean"},"bAlt":{"type":"boolean"},"bCmd":{"type":"boolean"}}}},"required":["ref"]} as const;
 const S_epic_compile_widget_blueprint = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint"]} as const;
 const S_epic_create_widget_blueprint = {"properties":{"folderPath":{"type":"string"},"assetName":{"type":"string"},"parentClass":{"type":"object","properties":{"refPath":{}}}},"required":["folderPath","assetName","parentClass"]} as const;
-const S_epic_drag = {"properties":{"startRef":{"type":"string"},"endRef":{"type":"string"},"modifiers":{"type":"object"}},"required":["startRef","endRef"]} as const;
-const S_epic_fill_form = {"properties":{"fields":{"type":"array"}},"required":["fields"]} as const;
+const S_epic_drag = {"properties":{"startRef":{"type":"string"},"endRef":{"type":"string"},"modifiers":{"type":"object","properties":{"bShift":{"type":"boolean"},"bCtrl":{"type":"boolean"},"bAlt":{"type":"boolean"},"bCmd":{"type":"boolean"}}}},"required":["startRef","endRef"]} as const;
+const S_epic_fill_form = {"properties":{"fields":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"value":{"type":"string"},"fieldType":{"type":"string"}}}}},"required":["fields"]} as const;
 const S_epic_get_named_slots = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint"]} as const;
 const S_epic_get_widget_class_info = {"properties":{"widgetClass":{"type":"object","properties":{"refPath":{}}}},"required":["widgetClass"]} as const;
 const S_epic_get_widget_description = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"startWidget":{"type":"object","properties":{"refPath":{}}},"maxDepth":{"type":"integer"}},"required":["widgetBlueprint"]} as const;
@@ -49,7 +49,7 @@ const S_epic_type = {"properties":{"ref":{"type":"string"},"text":{"type":"strin
 const S_epic_unobserve = {"properties":{"identifier":{"type":"string"}},"required":["identifier"]} as const;
 const S_epic_wait_for = {"properties":{"text":{"type":"string"},"textGone":{"type":"string"}},"required":["text","textGone"]} as const;
 const S_epic_windows = {"properties":{"action":{"type":"string"},"index":{"type":"integer"}}} as const;
-const S_epic_wrap_widgets = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"widgets":{"type":"array"},"wrapperClass":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint","widgets","wrapperClass"]} as const;
+const S_epic_wrap_widgets = {"properties":{"widgetBlueprint":{"type":"object","properties":{"refPath":{}}},"widgets":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"wrapperClass":{"type":"object","properties":{"refPath":{}}}},"required":["widgetBlueprint","widgets","wrapperClass"]} as const;
 
 /** 37 wrapped engine tools routed to the `widget` category. */
 export const actions: Record<string, ActionSpec> = {
@@ -248,45 +248,45 @@ export const schema: Record<string, z.ZodType> = {
   bMoveAfter: z.boolean().optional().describe("True to place after RelativeToComponentClass, false to place before."),
   button: z.string().optional().describe("\"left\", \"right\", or \"middle\"."),
   childIndex: z.number().optional().describe("Position in parent's child list (0 = first child). -1 (default) appends to end."),
-  componentClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The UIComponent subclass to add."),
-  componentClassToMove: z.union([z.string(), z.record(z.unknown())]).optional().describe("The UIComponent subclass to reorder."),
+  componentClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The UIComponent subclass to add."),
+  componentClassToMove: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The UIComponent subclass to reorder."),
   doubleClick: z.boolean().optional().describe("True for double-click."),
   endRef: z.string().optional().describe("Slate widget ref for the drop target."),
   eventName: z.string().optional().describe("Name of the multicast delegate UPROPERTY on PropertyClass (e.g. \"OnClicked\")."),
   fields: z.array(z.unknown()).optional().describe("Array of {Ref, Value, FieldType} where FieldType is \"textbox\", \"checkbox\", or \"combobox\"."),
   filter: z.string().optional().describe("Substring to match against class names. Pass empty string to return all classes."),
   folderPath: z.string().optional().describe("Content folder path, e.g. \"/Game/UI/Widgets\"."),
-  hostWidget: z.union([z.string(), z.record(z.unknown())]).optional().describe("The widget that owns the named slot, or null to target the root WidgetTree."),
+  hostWidget: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The widget that owns the named slot, or null to target the root WidgetTree."),
   identifier: z.string().optional().describe("The identifier returned by Observe()."),
   index: z.number().optional().describe("Window index for select/close."),
-  input: z.record(z.unknown()).optional().describe("The wrapped tool's arguments as an object. Use it for an argument this category cannot take at the top level because its dispatcher owns that name."),
+  input: z.record(z.string(), z.unknown()).optional().describe("The wrapped tool's arguments as an object. Use it for an argument this category cannot take at the top level because its dispatcher owns that name."),
   inputJson: z.string().optional().describe("The wrapped tool's arguments as a raw JSON string. Takes full control: nothing is merged in when it is set."),
   key: z.string().optional().describe("Key name with optional modifiers, e.g. \"Enter\", \"Ctrl+A\", \"Shift+Tab\"."),
   maxDepth: z.number().optional().describe("Maximum depth to walk from the root."),
-  modifiers: z.record(z.unknown()).optional().describe("Modifier keys held during the click."),
+  modifiers: z.record(z.string(), z.unknown()).optional().describe("Modifier keys held during the click."),
   namedSlot: z.string().optional().describe("The slot whose content replaces WidgetToReplace."),
   newDisplayName: z.string().optional().describe("The new display name."),
-  newParent: z.union([z.string(), z.record(z.unknown())]).optional().describe("The destination panel widget."),
-  parentClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The parent UUserWidget class. Get this from GetWidgets Info.ParentClass on the source blueprint."),
-  parentWidget: z.union([z.string(), z.record(z.unknown())]).optional().describe("The panel widget to add to. Pass null to add to root, or to make this widget the root if the tree is empty."),
-  propertyClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("Class declaring the delegate, typically the widget's class (e.g. UButton::StaticClass())."),
+  newParent: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The destination panel widget."),
+  parentClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The parent UUserWidget class. Get this from GetWidgets Info.ParentClass on the source blueprint."),
+  parentWidget: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The panel widget to add to. Pass null to add to root, or to make this widget the root if the tree is empty."),
+  propertyClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Class declaring the delegate, typically the widget's class (e.g. UButton::StaticClass())."),
   propertyName: z.string().optional().describe("Name of the blueprint variable owning the event."),
   ref: z.string().optional().describe("Slate widget ref."),
-  relativeToComponentClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The UIComponent subclass to move relative to."),
+  relativeToComponentClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The UIComponent subclass to move relative to."),
   slotName: z.string().optional().describe("Name of the slot to fill (e.g., \"content\", \"header\")."),
   startRef: z.string().optional().describe("Slate widget ref for the drag source."),
-  startWidget: z.union([z.string(), z.record(z.unknown())]).optional().describe("nullptr = full tree from root."),
+  startWidget: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("nullptr = full tree from root."),
   submit: z.boolean().optional().describe("Press Enter after typing."),
-  templateClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The widget class to create the replacement from."),
+  templateClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The widget class to create the replacement from."),
   text: z.string().optional().describe("Text to type."),
   textGone: z.string().optional().describe("Text that must be absent (empty = skip)."),
   value: z.string().optional().describe("Exact option text to select."),
-  widget: z.union([z.string(), z.record(z.unknown())]).optional().describe("The widget to move."),
-  widgetBlueprint: z.union([z.string(), z.record(z.unknown())]).optional().describe("The widget blueprint to modify."),
-  widgetClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The widget class to instantiate."),
+  widget: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The widget to move."),
+  widgetBlueprint: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The widget blueprint to modify."),
+  widgetClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The widget class to instantiate."),
   widgetDisplayName: z.string().optional().describe("Display name for the new widget instance."),
   widgetName: z.string().optional().describe("Name of the widget instance to add the component to."),
   widgets: z.array(z.unknown()).optional().describe("The widgets to wrap. Must all be in WidgetBlueprint's tree."),
-  widgetToReplace: z.union([z.string(), z.record(z.unknown())]).optional().describe("The panel widget to replace with its first child."),
-  wrapperClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The panel widget class to wrap with (must be a UPanelWidget subclass)."),
+  widgetToReplace: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The panel widget to replace with its first child."),
+  wrapperClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The panel widget class to wrap with (must be a UPanelWidget subclass)."),
 };

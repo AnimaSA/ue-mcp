@@ -9,7 +9,6 @@ import type { EditorSession, SessionRegistry } from "../sessions/session.js";
 import type { ElicitFn, ProgressFn, ProgressUpdate, ToolContext, ToolDef } from "../core/types.js";
 import { McpError, ErrorCode } from "../core/errors.js";
 import { debug } from "../core/log.js";
-import { consumeUpgradeNotice } from "../core/version-check.js";
 import { unwrapArgsEnvelope, validateCategoryParams } from "../surface/context/call-envelope.js";
 import {
   routeEditorCall,
@@ -29,10 +28,11 @@ import {
 } from "../editor/dialog-guard.js";
 import { connectedEditorOf } from "../editor/editor-control.js";
 import { clientAdvertisesElicitation } from "../editor/dialog-mode.js";
+import { playtestRefusal } from "../editor/playtest-mode.js";
 import { contestedProject } from "../editor/project-holders.js";
 import { withAssetLocks, type LockingConfig } from "./locking.js";
 import { unknownActionMessage } from "../surface/action-schema.js";
-import { withheldTarget } from "../surface/registered-surface.js";
+import { withheldTarget, wrapsEpicTool } from "../surface/registered-surface.js";
 import { explainMissingAction } from "../sessions/session-surface.js";
 import type { FlowContext } from "../flow/context.js";
 import type { SessionLoad, SessionLoads } from "../sessions/session-load.js";
@@ -49,11 +49,6 @@ export interface ToolResult {
 export interface CallExtra {
   sendNotification?: (n: never) => Promise<void>;
   _meta?: { progressToken?: string | number };
-}
-
-function withUpgradeNotice(content: TextBlock[]): TextBlock[] {
-  const notice = consumeUpgradeNotice();
-  return notice ? [{ type: "text" as const, text: notice }, ...content] : content;
 }
 
 /**
@@ -73,7 +68,7 @@ function machineErrorBlock(e: unknown): TextBlock[] {
 /** The one error shape every tool answers with: `Error [CODE]: message`, then any tail. */
 export function errorResult(code: string, message: string, tail: TextBlock[] = []): ToolResult {
   return {
-    content: withUpgradeNotice([{ type: "text" as const, text: `Error [${code}]: ${message}` }, ...tail]),
+    content: [{ type: "text" as const, text: `Error [${code}]: ${message}` }, ...tail],
     isError: true,
   };
 }
@@ -81,7 +76,7 @@ export function errorResult(code: string, message: string, tail: TextBlock[] = [
 /** A refusal payload, returned as the error result it is. */
 function refusalResult(refusal: unknown, tail: TextBlock[] = []): ToolResult {
   return {
-    content: withUpgradeNotice([{ type: "text" as const, text: JSON.stringify(refusal, null, 2) }, ...tail]),
+    content: [{ type: "text" as const, text: JSON.stringify(refusal, null, 2) }, ...tail],
     isError: true,
   };
 }
@@ -163,7 +158,21 @@ export interface DispatchDeps {
   dialogGuardFor: (session: EditorSession, canElicit?: boolean) => DialogGuard;
   elicit: () => ElicitFn | undefined;
   client: () => { name: string; version?: string } | undefined;
+  /**
+   * The load a call runs against in place of the session's own: a context
+   * projection's, whose registry holds the tasks of the tools it advertises.
+   */
+  loadView?: (load: SessionLoad) => SessionLoad;
+  /**
+   * Refuse pie(script_run) and pie(script_replay) while the addressed
+   * project's playtest mode is manual. Set by the MCP server; an in-process
+   * caller enforces its own rules.
+   */
+  gatePlaytest?: boolean;
 }
+
+/** Window actions that can remove the window the dialog gate is holding (#1231). */
+const WINDOW_PRESS_TASKS = new Set(["editor.press_window_button", "editor.close_window"]);
 
 /** The button a respond_to_dialog call names: its label, its index into the dialog's buttons, or the dismissal. */
 function pressedLabel(params: Record<string, unknown>, dialog: { buttons: string[] } | null): string {
@@ -203,7 +212,16 @@ export async function dispatchCategoryCall(
   const { sessions, loads } = deps;
   let rawParams: Record<string, unknown>;
   try {
-    rawParams = envelope ? validateCategoryParams(tool, unwrapArgsEnvelope(tool, callArgs)) : callArgs;
+    if (envelope) {
+      const flat = unwrapArgsEnvelope(tool, callArgs);
+      rawParams = validateCategoryParams(tool, flat);
+      // At one editor `editor` is not in the shape, so validation would strip a
+      // stale name before routing could refuse it (#1278).
+      const held = flat[EDITOR_TARGET_PARAM];
+      if (held !== undefined && !(EDITOR_TARGET_PARAM in rawParams)) rawParams = { ...rawParams, [EDITOR_TARGET_PARAM]: held };
+    } else {
+      rawParams = callArgs;
+    }
   } catch (e) {
     // Thrown to the SDK, which words it exactly as its own validation did.
     if (e instanceof SdkMcpError) throw e;
@@ -230,6 +248,11 @@ export async function dispatchCategoryCall(
   const untargeted = refuseUntargetedInRegistry(sessions, effectiveTask, routed.targeted, loads.dispatchUnion.tools);
   if (untargeted) return errorResult("INVALID_PARAMS", untargeted);
 
+  if (deps.gatePlaytest) {
+    const refused = playtestRefusal(effectiveTask, session.project.projectDir);
+    if (refused) return refusalResult(refused, attribution(sessions, session));
+  }
+
   // One guard per editor, shared by every route. The mode is read per call,
   // so changing it takes effect without restarting anything.
   const guard = deps.dialogGuardFor(session, clientAdvertisesElicitation(deps.elicit()));
@@ -255,6 +278,7 @@ export async function dispatchCategoryCall(
   let sessionLoad: SessionLoad;
   try {
     sessionLoad = await loads.ensure(session);
+    if (deps.loadView) sessionLoad = deps.loadView(sessionLoad);
   } catch (e) {
     return errorResult(
       "NOT_CONNECTED",
@@ -283,7 +307,14 @@ export async function dispatchCategoryCall(
   }
 
   // Withheld from the surface because the running plugin lacks its method (6.4).
-  const withheld = withheldTarget(sessionLoad.registryTools, effectiveTask, session.bridge);
+  // A wrapped engine tool re-reads the editor's toolsets when they are unknown
+  // or say it is absent, since a toolset can register after the handshake.
+  let withheld = withheldTarget(sessionLoad.registryTools, effectiveTask, session.bridge);
+  if (wrapsEpicTool(sessionLoad.registryTools, effectiveTask)
+    && (withheld || session.bridge.epicToolsets == null) && session.bridge.refreshEpicToolsets) {
+    await session.bridge.refreshEpicToolsets();
+    withheld = withheldTarget(sessionLoad.registryTools, effectiveTask, session.bridge);
+  }
   if (withheld) return errorResult("NOT_FOUND", withheld);
 
   const served = attribution(sessions, session);
@@ -322,6 +353,9 @@ export async function dispatchCategoryCall(
       // applies the mode and could press a button on the next prompt unasked.
       if (effectiveTask === "editor.respond_to_dialog" && result.success) {
         guard.notePress(pressedLabel(subject.params, facing), facing);
+        await guard.refresh();
+      } else if (WINDOW_PRESS_TASKS.has(effectiveTask) && result.success) {
+        // The window pressed or closed may be the one the gate was holding.
         await guard.refresh();
       }
       const seen = guard.current;
@@ -390,15 +424,15 @@ export async function dispatchCategoryCall(
         });
       }
       blocks.push({ type: "text" as const, text: stringify(result.data.result) });
-      return { content: withUpgradeNotice([...blocks, ...served]) };
+      return { content: [...blocks, ...served] };
     }
 
     return {
-      content: withUpgradeNotice([
+      content: [
         ...answeredNote,
         { type: "text" as const, text: stringify(result.data) },
         ...served,
-      ]),
+      ],
     };
   } catch (e) {
     // A refusal can arrive as a throw (taking an asset lock is a bridge call),
@@ -433,10 +467,13 @@ export async function dispatchFlowCall(
     const nested = rawParams.params && typeof rawParams.params === "object"
       ? (rawParams.params as Record<string, unknown>)
       : undefined;
-    const target = flowTool.injectedEditorParam
+    // A name is resolved strictly at one editor too, so a stale one refuses
+    // rather than running the flow against the active editor (#1278).
+    const routable = flowTool.injectedEditorParam || !(EDITOR_TARGET_PARAM in flowTool.schema);
+    const target = routable
       ? rawParams[EDITOR_TARGET_PARAM] ?? nested?.[EDITOR_TARGET_PARAM]
       : undefined;
-    const session = flowTool.injectedEditorParam ? sessions.resolve(target) : sessions.active;
+    const session = routable ? sessions.resolve(target) : sessions.active;
     const params = stripEditorTarget(rawParams);
     if (nested) params.params = stripEditorTarget(nested);
 
@@ -461,7 +498,7 @@ export async function dispatchFlowCall(
     if (!flowCheck.allow) return refusalResult(flowCheck.refusal, attribution(sessions, session));
     const result = await flowTool.handler(sessionContext(baseCtx, session), params);
     const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
-    return { content: withUpgradeNotice([{ type: "text" as const, text }, ...attribution(sessions, session)]) };
+    return { content: [{ type: "text" as const, text }, ...attribution(sessions, session)] };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const code = e instanceof McpError ? e.code : "UNKNOWN";

@@ -9,6 +9,7 @@
 #include "EngineUtils.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Components/SceneComponent.h"
 #include "HandlerResult.h"
 #include "HandlerParams.h"
 
@@ -52,6 +53,14 @@ enum class EMCPActorMatch : uint8
  *  (Actor'/Game/...') and falls back to a case-insensitive compare, because a
  *  path that came back from one action and was pasted into another is the
  *  whole point of having it. */
+/** An actor's outliner folder, empty at the root. GetFolderPath is NAME_None there, whose
+ *  ToString is the word None, which no folder parameter accepts back. */
+inline FString MCPActorFolderPath(const AActor* Actor)
+{
+	const FName Folder = Actor ? Actor->GetFolderPath() : NAME_None;
+	return Folder.IsNone() ? FString() : Folder.ToString();
+}
+
 inline AActor* MCPFindActorByPath(UWorld* World, const FString& Path)
 {
 	if (!World || Path.IsEmpty()) return nullptr;
@@ -124,7 +133,7 @@ inline TSharedPtr<FJsonObject> MCPDescribeActorCandidate(AActor* Actor)
 	Row->SetStringField(TEXT("actorLabel"), Actor->GetActorLabel());
 	Row->SetStringField(TEXT("actorName"), Actor->GetName());
 	Row->SetStringField(TEXT("actorClass"), Actor->GetClass()->GetName());
-	Row->SetStringField(TEXT("folderPath"), Actor->GetFolderPath().ToString());
+	Row->SetStringField(TEXT("folderPath"), MCPActorFolderPath(Actor));
 	const FVector Loc = Actor->GetActorLocation();
 	TSharedPtr<FJsonObject> LocObj = MakeShared<FJsonObject>();
 	LocObj->SetNumberField(TEXT("x"), Loc.X);
@@ -517,4 +526,17 @@ inline void MCPNoteLoadedOnlyEnumeration(UWorld* World, TSharedPtr<FJsonObject> 
 	Result->SetBoolField(TEXT("partitionedWorld"), true);
 	Result->SetStringField(TEXT("enumerationNote"),
 		TEXT("This is a World Partition map and only LOADED actors were enumerated. An actor whose cell is not streamed in is invisible to every world query, including this one. Use level(list_actor_descs) to see the unloaded ones and level(load_actor_descs) to pin them first."));
+}
+
+// Tell the editor a scripted move has finished the way a Details-panel edit does. PostEditMove
+// alone leaves listeners that refresh on property changes, a PCG component among them, unaware
+// that the actor moved, so its next generate was skipped as up to date (#1315).
+inline void MCPNotifyEditorMove(AActor* Actor)
+{
+	USceneComponent* Root = Actor ? Actor->GetRootComponent() : nullptr;
+	if (!Root) return;
+	FProperty* Location = FindFProperty<FProperty>(USceneComponent::StaticClass(), USceneComponent::GetRelativeLocationPropertyName());
+	if (!Location) return;
+	FPropertyChangedEvent Changed(Location, EPropertyChangeType::ValueSet);
+	Root->PostEditChangeProperty(Changed);
 }

@@ -13,7 +13,7 @@ import { z } from "zod";
 import type { ActionSpec } from "../../core/types.js";
 import { bp } from "../../surface/category-tool.js";
 
-const S_epic_add_comment_box = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"nodes":{"type":"array"},"comment":{"type":"string"},"color":{"type":"object"}},"required":["graph","nodes"]} as const;
+const S_epic_add_comment_box = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"nodes":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"comment":{"type":"string"},"color":{"type":"object","properties":{"r":{"type":"number"},"g":{"type":"number"},"b":{"type":"number"},"a":{"type":"number"}}}},"required":["graph","nodes"]} as const;
 const S_epic_add_node = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"nativeNodeType":{"type":"string"},"nodeName":{"type":"string"},"jsonParams":{"type":"string"},"nodeTitle":{"type":"string"},"nodeComment":{"type":"string"},"xPositionIdx":{"type":"integer"},"yPositionIdx":{"type":"integer"}},"required":["graph","nativeNodeType","nodeName","jsonParams","nodeTitle","nodeComment"]} as const;
 const S_epic_add_subgraph_node = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"subGraphForNode":{"type":"object","properties":{"refPath":{}}},"nodeName":{"type":"string"},"jsonParams":{"type":"string"},"nodeTitle":{"type":"string"},"nodeComment":{"type":"string"},"xPositionIdx":{"type":"integer"},"yPositionIdx":{"type":"integer"}},"required":["graph","subGraphForNode","nodeName","jsonParams","nodeTitle","nodeComment"]} as const;
 const S_epic_connect_node_pins = {"properties":{"fromNode":{"type":"object","properties":{"refPath":{}}},"fromPinLabel":{"type":"string"},"toNode":{"type":"object","properties":{"refPath":{}}},"toPinLabel":{"type":"string"}},"required":["fromNode","fromPinLabel","toNode","toPinLabel"]} as const;
@@ -32,17 +32,17 @@ const S_epic_list_available_subgraphs = {"properties":{}} as const;
 const S_epic_list_graph_instances = {"properties":{}} as const;
 const S_epic_list_native_nodes = {"properties":{"bCommonOnly":{"type":"boolean"}}} as const;
 const S_epic_remove_comment_box = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"commentId":{"type":"string"}},"required":["graph","commentId"]} as const;
-const S_epic_remove_graph_params = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"paramNames":{"type":"array"}},"required":["graph","paramNames"]} as const;
+const S_epic_remove_graph_params = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"paramNames":{"type":"array","items":{"type":"string"}}},"required":["graph","paramNames"]} as const;
 const S_epic_remove_node = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"node":{"type":"object","properties":{"refPath":{}}}},"required":["graph","node"]} as const;
 const S_epic_reposition_node = {"properties":{"node":{"type":"object","properties":{"refPath":{}}},"xPositionIdx":{"type":"integer"},"yPositionIdx":{"type":"integer"}},"required":["node","xPositionIdx","yPositionIdx"]} as const;
-const S_epic_reset_graph_instance_params = {"properties":{"pCGVolume":{"type":"object","properties":{"refPath":{}}},"paramNames":{"type":"array"}},"required":["pCGVolume","paramNames"]} as const;
+const S_epic_reset_graph_instance_params = {"properties":{"pCGVolume":{"type":"object","properties":{"refPath":{}}},"paramNames":{"type":"array","items":{"type":"string"}}},"required":["pCGVolume","paramNames"]} as const;
 const S_epic_run_pcginstant_graph = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"params":{"type":"object"}},"required":["graph","params"]} as const;
 const S_epic_set_graph_description = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"description":{"type":"string"}},"required":["graph","description"]} as const;
 const S_epic_set_graph_instance_params = {"properties":{"pCGVolume":{"type":"object","properties":{"refPath":{}}},"jsonParams":{"type":"string"}},"required":["pCGVolume","jsonParams"]} as const;
-const S_epic_set_graph_params = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"params":{"type":"array"}},"required":["graph","params"]} as const;
+const S_epic_set_graph_params = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"params":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","enum":["Float","Double","Integer32","Integer64","Vector2","Vector","Vector4","Quaternion","Transform","String","Boolean","Rotator","Name","SoftObjectPath","SoftClassPath","EndLegacyTypes","Byte","Text","Enum","Struct","Object","SoftObject","Class","SoftClass","Count","Unknown"]},"description":{"type":"string"},"containerType":{"type":"string","enum":["None","Array","Set","Map","Count"]},"defaultValueJson":{"type":"string"}}}}},"required":["graph","params"]} as const;
 const S_epic_set_node_comment = {"properties":{"node":{"type":"object","properties":{"refPath":{}}},"nodeComment":{"type":"string"}},"required":["node","nodeComment"]} as const;
-const S_epic_spawn_graph_instance = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"transform":{"type":"object"},"jsonParams":{"type":"string"}},"required":["graph","name","transform","jsonParams"]} as const;
-const S_epic_update_comment_box = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"commentId":{"type":"string"},"nodes":{"type":"array"},"comment":{"type":"string"},"color":{"type":"object"}},"required":["graph","commentId","nodes"]} as const;
+const S_epic_spawn_graph_instance = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"jsonParams":{"type":"string"}},"required":["graph","name","transform","jsonParams"]} as const;
+const S_epic_update_comment_box = {"properties":{"graph":{"type":"object","properties":{"refPath":{}}},"commentId":{"type":"string"},"nodes":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"comment":{"type":"string"},"color":{"type":"object","properties":{"r":{"type":"number"},"g":{"type":"number"},"b":{"type":"number"},"a":{"type":"number"}}}},"required":["graph","commentId","nodes"]} as const;
 const S_epic_update_node = {"properties":{"node":{"type":"object","properties":{"refPath":{}}},"jsonParams":{"type":"string"},"nodeTitle":{"type":"string"}},"required":["node","jsonParams","nodeTitle"]} as const;
 
 /** 31 wrapped engine tools routed to the `pcg` category. */
@@ -212,18 +212,18 @@ export const schema: Record<string, z.ZodType> = {
   bClosedSpline: z.boolean().optional().describe("true: closed spline (region) false: path."),
   bCommonOnly: z.boolean().optional().describe("Whether to only return the commonly used Native nodes. Only use bCommonOnly = false if the user specifically asks for it."),
   bRedraw: z.boolean().optional().describe("false: creates a new actor with the spline. true: find an actor with the label, and replaces its spline."),
-  color: z.record(z.unknown()).optional().describe("The color of the comment box. Defaults to White"),
+  color: z.record(z.string(), z.unknown()).optional().describe("The color of the comment box. Defaults to White"),
   comment: z.string().optional().describe("The comment to put on the comment box."),
   commentId: z.string().optional().describe("The unique id of the comment to remove."),
   description: z.string().optional().describe("New description of graph"),
   endIndex: z.number().optional().describe("Element range end, exclusive. -1 means all elements (Python slice convention). Default -1."),
-  fromNode: z.union([z.string(), z.record(z.unknown())]).optional().describe("The source node of the edge to add."),
+  fromNode: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The source node of the edge to add."),
   fromPinLabel: z.string().optional().describe("The label of the source pin of the source node."),
-  graph: z.union([z.string(), z.record(z.unknown())]).optional().describe("The PCG graph to execute"),
+  graph: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The PCG graph to execute"),
   jsonParams: z.string().optional().describe("The Json string representing a dictionary of the params to set on the node. Optional. Default is empty. Only non-default params need be included."),
   name: z.string().optional().describe("Name for the new PCG graph asset (e.g., \"PCG_ForestScatter\")"),
   nativeNodeType: z.string().optional().describe("The native type of the added node."),
-  node: z.union([z.string(), z.record(z.unknown())]).optional().describe("The node whose output to inspect."),
+  node: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The node whose output to inspect."),
   nodeComment: z.string().optional().describe("The comment attached to the node, if needed. Default is empty."),
   nodeName: z.string().optional().describe("The name of the added node. (Must be unique identifier in the graph)"),
   nodes: z.array(z.unknown()).optional().describe("The list of nodes to include in the comment box."),
@@ -231,13 +231,13 @@ export const schema: Record<string, z.ZodType> = {
   paramNames: z.array(z.unknown()).optional().describe("An array of existing param names that will be removed."),
   params: z.unknown().optional().describe("Key-value parameters to pass to the graph"),
   path: z.string().optional().describe("Content folder path where the asset should be created. Defaults to \"/Game/PCG\""),
-  pCGVolume: z.union([z.string(), z.record(z.unknown())]).optional().describe("The PCG Volume whose graph instance to execute."),
+  pCGVolume: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The PCG Volume whose graph instance to execute."),
   pinLabel: z.string().optional().describe("Output pin label to read. Defaults to \"Out\"."),
   startIndex: z.number().optional().describe("Element range start, inclusive, 0-based. Default 0."),
-  subGraphForNode: z.union([z.string(), z.record(z.unknown())]).optional().describe("The subgraph to use in the added node."),
-  toNode: z.union([z.string(), z.record(z.unknown())]).optional().describe("The destination node of the edge to add."),
+  subGraphForNode: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The subgraph to use in the added node."),
+  toNode: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The destination node of the edge to add."),
   toPinLabel: z.string().optional().describe("The label of the destination pin of the destination node."),
-  transform: z.record(z.unknown()).optional().describe("The transform to use for the new PCGVolume actor. Place at the origin unless there is a reason not to and use default scale3D of {\"x\": 25,\"y\": 25,\"z\": 10}"),
+  transform: z.record(z.string(), z.unknown()).optional().describe("The transform to use for the new PCGVolume actor. Place at the origin unless there is a reason not to and use default scale3D of {\"x\": 25,\"y\": 25,\"z\": 10}"),
   xPositionIdx: z.number().optional().describe("The X coordinate of the position of the node in the editor. Optional. Default is 0. Typical node size X is 200"),
   yPositionIdx: z.number().optional().describe("The Y coordinate of the position of the node in the editor. Optional. Default is 0. Typical node size Y is 100"),
 };

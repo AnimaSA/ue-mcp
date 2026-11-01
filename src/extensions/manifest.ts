@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import { GuardsSchema } from "../flow/guard-schema.js";
+import { FlowStepKeySchema } from "../flow/schema.js";
 import * as path from "node:path";
 import { z } from "zod";
 import yaml from "js-yaml";
@@ -39,7 +40,7 @@ const InjectActionSchema = z.object({
   task: z.string().min(1),
   description: z.string().optional(),
   effect: ActionEffectSchema.optional(),
-  schema: z.record(SchemaFieldSchema).optional(),
+  schema: z.record(z.string(), SchemaFieldSchema).optional(),
 });
 
 export type ManifestInjectAction = z.infer<typeof InjectActionSchema>;
@@ -53,14 +54,14 @@ const ProvidedActionSchema = z.object({
   task: z.string().min(1),
   description: z.string().optional(),
   effect: ActionEffectSchema.optional(),
-  schema: z.record(SchemaFieldSchema).optional(),
+  schema: z.record(z.string(), SchemaFieldSchema).optional(),
 });
 
 export type ManifestProvidedAction = z.infer<typeof ProvidedActionSchema>;
 
 const ProvidedCategorySchema = z.object({
   description: z.string().optional(),
-  actions: z.record(ProvidedActionSchema),
+  actions: z.record(z.string(), ProvidedActionSchema),
 });
 
 export type ManifestProvidedCategory = z.infer<typeof ProvidedCategorySchema>;
@@ -73,7 +74,7 @@ const TaskEntrySchema = z.object({
 const FlowStepEntrySchema = z.object({
   task: z.string().optional(),
   flow: z.string().optional(),
-  options: z.record(z.unknown()).optional(),
+  options: z.record(z.string(), z.unknown()).optional(),
   retries: z.number().optional(),
   retryDelay: z.number().optional(),
   retryOn: z.string().optional(),
@@ -86,7 +87,10 @@ const FlowEntrySchema = z.object({
   // prefix before the first underscore (`niagara_fire` -> `niagara`). Users
   // enable/disable whole groups via `ue-mcp.pluginConfig.<slug>.groups`.
   group: z.string().optional(),
-  steps: z.record(FlowStepEntrySchema),
+  // zod 4 reports a bad key as "Invalid key in record"; surface the key schema's own message.
+  steps: z.record(FlowStepKeySchema, FlowStepEntrySchema, {
+    error: (issue) => (issue.code === "invalid_key" ? issue.issues[0]?.message : undefined),
+  }),
 });
 
 /**
@@ -97,11 +101,11 @@ const FlowEntrySchema = z.object({
  * MCPHandlerRegistration.h shipped under the bridge's Public/).
  *
  *   nativeModule:
- *     uePluginName: PIE_Studio
+ *     uePluginName: Sample_Recorder
  *     minBridgeApi: 1
- *     source: ue/Plugins/PIE_Studio
+ *     source: ue/Plugins/Sample_Recorder
  *     handlers:
- *       inject_input: { description: "..." }
+ *       record_start: { description: "..." }
  */
 const NativeModuleSchema = z.object({
   uePluginName: z.string().min(1),
@@ -127,17 +131,31 @@ const NativeModuleSchema = z.object({
   specs: z.string().min(1).optional(),
   handlers: z
     .record(
-      z.object({
+      z.string(), z.object({
         description: z.string().optional(),
         timeoutSeconds: z.number().positive().optional(),
         // Param declarations for the surfaced action. Required for any param
         // the handler reads: the MCP SDK strips keys absent from the action's
         // schema before they reach the bridge.
-        schema: z.record(SchemaFieldSchema).optional(),
+        schema: z.record(z.string(), SchemaFieldSchema).optional(),
       }),
     )
     .default({}),
 });
+
+/**
+ * The plugin's own words for its registry listing, published by
+ * `ue-mcp plugin publish` so a release can update the listing in the same
+ * commit as the code. Every field is optional; an absent one keeps the row's.
+ */
+const RegistryListingSchema = z.object({
+  tagline: z.string().min(4).max(140).optional(),
+  description: z.string().max(4000).optional(),
+  category: z.string().min(1).optional(),
+  tags: z.array(z.string().min(1).max(24)).max(12).optional(),
+});
+
+export type ManifestRegistryListing = z.infer<typeof RegistryListingSchema>;
 
 export const PluginManifestSchema = z.object({
   actionPrefix: z.string().regex(/^[a-z][a-z0-9_]*$/, {
@@ -145,7 +163,7 @@ export const PluginManifestSchema = z.object({
   }),
   minServerVersion: z.string().optional(),
   uePluginDependency: z.string().optional(),
-  inject: z.record(z.record(InjectActionSchema)).default({}),
+  inject: z.record(z.string(), z.record(z.string(), InjectActionSchema)).default({}),
   provides: z
     .record(
       z.string().regex(/^[a-z][a-z0-9_]*$/, {
@@ -156,10 +174,11 @@ export const PluginManifestSchema = z.object({
     )
     .default({}),
   nativeModule: NativeModuleSchema.optional(),
-  knowledge: z.record(z.string()).default({}),
-  tasks: z.record(TaskEntrySchema).default({}),
-  flows: z.record(FlowEntrySchema).default({}),
+  knowledge: z.record(z.string(), z.string()).default({}),
+  tasks: z.record(z.string(), TaskEntrySchema).default({}),
+  flows: z.record(z.string(), FlowEntrySchema).default({}),
   guards: GuardsSchema,
+  registry: RegistryListingSchema.optional(),
 });
 
 export type PluginManifest = z.infer<typeof PluginManifestSchema>;
@@ -209,6 +228,7 @@ function salvageableUnit(issuePath: ReadonlyArray<string | number>): Array<strin
   if (p[0] === "flows" && p.length >= 2) return p.slice(0, 2);
   if (p[0] === "tasks" && p.length >= 2) return p.slice(0, 2);
   if (p[0] === "knowledge" && p.length >= 2) return p.slice(0, 2);
+  if (p[0] === "registry") return ["registry"];
   return null;
 }
 
@@ -242,11 +262,11 @@ export function parseManifest(raw: unknown): { manifest: PluginManifest; dropped
     // segment array, since a segment (a task name, say) may contain a dot.
     const units = new Map<string, { unit: Array<string | number>; reason: string }>();
     for (const issue of result.error.issues) {
-      const unit = salvageableUnit(issue.path);
+      const unit = salvageableUnit(issue.path as Array<string | number>);
       if (!unit) throw result.error;
       const key = unit.join(".");
       if (!units.has(key)) {
-        units.set(key, { unit, reason: `${issue.path.join(".")}: ${issue.message}` });
+        units.set(key, { unit, reason: `${issue.path.map(String).join(".")}: ${issue.message}` });
       }
     }
     if (units.size === 0) throw result.error;
@@ -295,7 +315,7 @@ function zodForParamType(type: ManifestParamType): z.ZodType {
     case "string": return z.string();
     case "number": return z.number();
     case "boolean": return z.boolean();
-    case "object": return z.record(z.unknown());
+    case "object": return z.record(z.string(), z.unknown());
     case "array": return z.array(z.unknown());
   }
 }
@@ -331,4 +351,27 @@ function zodForDeclaredType(
  */
 export function prefixedActionName(prefix: string, action: string): string {
   return `${prefix}_${action}`;
+}
+
+/**
+ * Every `<category>.<action>` the manifest adds, as a client calls it: inject
+ * actions prefixed, provided actions bare, and native handlers prefixed in a
+ * built-in category or bare in the category the plugin provisions.
+ */
+export function manifestActionNames(manifest: PluginManifest, builtInCategories: ReadonlySet<string>): string[] {
+  const names: string[] = [];
+  for (const [category, actions] of Object.entries(manifest.inject)) {
+    for (const a of Object.keys(actions)) names.push(`${category}.${prefixedActionName(manifest.actionPrefix, a)}`);
+  }
+  for (const [category, spec] of Object.entries(manifest.provides)) {
+    for (const a of Object.keys(spec.actions)) names.push(`${category}.${a}`);
+  }
+  const native = manifest.nativeModule;
+  if (native?.category) {
+    const injected = builtInCategories.has(native.category);
+    for (const h of Object.keys(native.handlers)) {
+      names.push(`${native.category}.${injected ? prefixedActionName(manifest.actionPrefix, h) : h}`);
+    }
+  }
+  return names;
 }

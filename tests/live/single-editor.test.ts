@@ -1,3 +1,4 @@
+// @live-editor headless
 /**
  * One editor, before and after (#817, plan 7.3, and the eighteen enumerated
  * single-editor changes).
@@ -61,7 +62,6 @@ describe("the single-editor shape is the shape it always was", () => {
     const result = await server.call("asset", {
       action: "list_textures",
       directory: "/Game",
-      recursive: false,
     });
     expect(result.isError).toBe(false);
     expect(result.blocks.some((b) => b.startsWith("MACHINE_EDITOR="))).toBe(false);

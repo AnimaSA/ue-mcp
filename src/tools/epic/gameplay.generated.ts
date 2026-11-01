@@ -24,11 +24,11 @@ const S_epic_get_body_names = {"properties":{"physicsAsset":{"type":"object","pr
 const S_epic_get_body_physics_mode = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"}},"required":["physicsAsset","boneName"]} as const;
 const S_epic_get_body_shapes = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"}},"required":["physicsAsset","boneName"]} as const;
 const S_epic_get_children = {"properties":{"composite":{"type":"object","properties":{"refPath":{}}}},"required":["composite"]} as const;
-const S_epic_get_condition_description = {"properties":{"condition":{"type":"object"}},"required":["condition"]} as const;
+const S_epic_get_condition_description = {"properties":{"condition":{"type":"object","properties":{"_structType":{"type":"string"}}}},"required":["condition"]} as const;
 const S_epic_get_constraints = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}}},"required":["physicsAsset"]} as const;
 const S_epic_get_node_depth = {"properties":{"behavior_tree":{"type":"object","properties":{"refPath":{}}},"node_index":{"type":"integer"}},"required":["behavior_tree","node_index"]} as const;
 const S_epic_get_node_depths = {"properties":{"behavior_tree":{"type":"object","properties":{"refPath":{}}}},"required":["behavior_tree"]} as const;
-const S_epic_get_query_description = {"properties":{"queryDefinition":{"type":"object"}},"required":["queryDefinition"]} as const;
+const S_epic_get_query_description = {"properties":{"queryDefinition":{"type":"object","properties":{"sharedDefinition":{"type":"object"},"schemaClass":{"type":"object","properties":{"refPath":{}}},"editableConditions":{"type":"array","items":{"type":"object","properties":{"expressionDepth":{"type":"integer"},"operator":{"type":"string","enum":["And","Or","Copy"]},"bInvert":{"type":"boolean"},"condition":{"type":"object","properties":{"_structType":{"type":"string"}}}}}}}}},"required":["queryDefinition"]} as const;
 const S_epic_get_root_decorators = {"properties":{"behavior_tree":{"type":"object","properties":{"refPath":{}}}},"required":["behavior_tree"]} as const;
 const S_epic_get_subtree = {"properties":{"node":{"type":"object","properties":{"refPath":{}}}},"required":["node"]} as const;
 const S_epic_get_tag_info = {"properties":{"tagName":{"type":"string"}},"required":["tagName"]} as const;
@@ -40,11 +40,11 @@ const S_epic_remove_shape = {"properties":{"physicsAsset":{"type":"object","prop
 const S_epic_remove_tag = {"properties":{"tagName":{"type":"string"}},"required":["tagName"]} as const;
 const S_epic_rename_tag = {"properties":{"oldTagName":{"type":"string"},"newTagName":{"type":"string"}},"required":["oldTagName","newTagName"]} as const;
 const S_epic_set_body_mass_scale = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"massScale":{"type":"number"}},"required":["physicsAsset","boneName","massScale"]} as const;
-const S_epic_set_body_physics_mode = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"mode":{"type":"string"}},"required":["physicsAsset","boneName","mode"]} as const;
-const S_epic_set_box = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object"},"rotation":{"type":"object"},"extentX":{"type":"number"},"extentY":{"type":"number"},"extentZ":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","rotation","extentX","extentY","extentZ"]} as const;
-const S_epic_set_capsule = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object"},"rotation":{"type":"object"},"radius":{"type":"number"},"length":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","rotation","radius","length"]} as const;
-const S_epic_set_constraint_limits = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"info":{"type":"object"}},"required":["physicsAsset","info"]} as const;
-const S_epic_set_sphere = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object"},"radius":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","radius"]} as const;
+const S_epic_set_body_physics_mode = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"mode":{"type":"string","enum":["Default","Kinematic","Simulated"]}},"required":["physicsAsset","boneName","mode"]} as const;
+const S_epic_set_box = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"extentX":{"type":"number"},"extentY":{"type":"number"},"extentZ":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","rotation","extentX","extentY","extentZ"]} as const;
+const S_epic_set_capsule = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"radius":{"type":"number"},"length":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","rotation","radius","length"]} as const;
+const S_epic_set_constraint_limits = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"info":{"type":"object","properties":{"bone1Name":{"type":"string"},"bone2Name":{"type":"string"},"swing1Motion":{"type":"string","enum":["Free","Limited","Locked"]},"swing1LimitDegrees":{"type":"number"},"swing2Motion":{"type":"string","enum":["Free","Limited","Locked"]},"swing2LimitDegrees":{"type":"number"},"twistMotion":{"type":"string","enum":["Free","Limited","Locked"]},"twistLimitDegrees":{"type":"number"}}}},"required":["physicsAsset","info"]} as const;
+const S_epic_set_sphere = {"properties":{"physicsAsset":{"type":"object","properties":{"refPath":{}}},"boneName":{"type":"string"},"shapeName":{"type":"string"},"center":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"radius":{"type":"number"}},"required":["physicsAsset","boneName","shapeName","center","radius"]} as const;
 
 /** 32 wrapped engine tools routed to the `gameplay` category. */
 export const actions: Record<string, ActionSpec> = {
@@ -213,31 +213,31 @@ export const actions: Record<string, ActionSpec> = {
 /** The parameters those actions accept, declared so the MCP layer stops stripping them. */
 export const schema: Record<string, z.ZodType> = {
   bAssignToMesh: z.boolean().optional().describe("If true, assigns the new physics asset to the mesh."),
-  behavior_tree: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  behavior_tree: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   bone1Name: z.string().optional().describe("Name of the child bone."),
   bone2Name: z.string().optional().describe("Name of the parent bone."),
   boneName: z.string().optional().describe("The name of the bone to add a body for."),
-  center: z.record(z.unknown()).optional().describe("Center of the box in bone-local space (cm)."),
+  center: z.record(z.string(), z.unknown()).optional().describe("Center of the box in bone-local space (cm)."),
   comment: z.string().optional().describe("An optional developer comment describing the tag's purpose."),
-  composite: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  condition: z.record(z.unknown()).optional().describe("The instanced struct holding the world condition."),
+  composite: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  condition: z.record(z.string(), z.unknown()).optional().describe("The instanced struct holding the world condition."),
   extentX: z.number().optional().describe("Full extent along local X (cm). Must be greater than zero."),
   extentY: z.number().optional().describe("Full extent along local Y (cm). Must be greater than zero."),
   extentZ: z.number().optional().describe("Full extent along local Z (cm). Must be greater than zero."),
-  info: z.record(z.unknown()).optional().describe("Constraint descriptor. Bone1Name and Bone2Name identify the constraint."),
+  info: z.record(z.string(), z.unknown()).optional().describe("Constraint descriptor. Bone1Name and Bone2Name identify the constraint."),
   length: z.number().optional().describe("Length of the cylindrical section (cm). Must be non-negative. Total capsule height = Length + 2 * Radius."),
   massScale: z.number().optional().describe("Multiplier applied to the computed mass. Must be greater than zero."),
   meshPath: z.string().optional().describe("Content-browser path to the skeletal mesh, e.g. '/Game/Characters/SKM_Hero'."),
   mode: z.string().optional().describe("The desired simulation mode."),
   newTagName: z.string().optional().describe("The new fully-qualified name for the tag."),
-  node: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  node: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   node_index: z.number().optional(),
   oldTagName: z.string().optional().describe("The fully-qualified name of the tag to rename."),
   parentTag: z.string().optional().describe("If non-empty, only tags that are descendants of this tag are returned. For example, passing \"Character.State\" returns \"Character.State.Dead\", \"Character.State.…"),
-  physicsAsset: z.union([z.string(), z.record(z.unknown())]).optional().describe("The physics asset to modify."),
-  queryDefinition: z.record(z.unknown()).optional().describe("The query definition to describe."),
+  physicsAsset: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The physics asset to modify."),
+  queryDefinition: z.record(z.string(), z.unknown()).optional().describe("The query definition to describe."),
   radius: z.number().optional().describe("Radius of the capsule end-caps (cm). Must be greater than zero."),
-  rotation: z.record(z.unknown()).optional().describe("Orientation of the box in bone-local space."),
+  rotation: z.record(z.string(), z.unknown()).optional().describe("Orientation of the box in bone-local space."),
   shapeName: z.string().optional().describe("The name of the shape to remove."),
   tagName: z.string().optional().describe("The fully-qualified name of the tag to add, e.g. \"Character.State.Dead\"."),
   tagSource: z.string().optional().describe("The INI source to add the tag to. Uses the default source if empty."),

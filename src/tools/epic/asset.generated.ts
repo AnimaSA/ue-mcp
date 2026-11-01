@@ -13,9 +13,9 @@ import { z } from "zod";
 import type { ActionSpec } from "../../core/types.js";
 import { bp } from "../../surface/category-tool.js";
 
-const S_epic_add_key = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"key":{"type":"object"}},"required":["curve_table","row_name","key"]} as const;
+const S_epic_add_key = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"key":{"type":"object","properties":{"time":{"type":"number"},"value":{"type":"number"}}}},"required":["curve_table","row_name","key"]} as const;
 const S_epic_add_row = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"default_value":{"type":"number"}},"required":["curve_table","row_name"]} as const;
-const S_epic_add_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array"}},"required":["data_table","row_names"]} as const;
+const S_epic_add_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array","items":{"type":"string"}}},"required":["data_table","row_names"]} as const;
 const S_epic_can_edit_asset = {"properties":{"asset_path":{"type":"string"}},"required":["asset_path"]} as const;
 const S_epic_create = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"}},"required":["folder_path","asset_name"]} as const;
 const S_epic_create__data_asset_tools = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"asset_type":{"type":"object","properties":{"refPath":{}}}},"required":["folder_path","asset_name","asset_type"]} as const;
@@ -26,15 +26,15 @@ const S_epic_delete = {"properties":{"path":{"type":"string"}},"required":["path
 const S_epic_duplicate = {"properties":{"path":{"type":"string"},"new_path":{"type":"string"}},"required":["path","new_path"]} as const;
 const S_epic_exists = {"properties":{"path":{"type":"string"}},"required":["path"]} as const;
 const S_epic_find_assets = {"properties":{"folder_path":{"type":"string"},"name":{"type":"string"},"asset_type":{"type":"object","properties":{"refPath":{}}},"recursive":{"type":"boolean"},"tags":{"type":"object"}},"required":["folder_path","name"]} as const;
-const S_epic_find_similar = {"properties":{"assetPath":{"type":"object","properties":{"refPath":{}}},"classFilter":{"type":"array"},"pathRegexes":{"type":"array"},"k":{"type":"integer"}},"required":["assetPath","classFilter","pathRegexes"]} as const;
+const S_epic_find_similar = {"properties":{"assetPath":{"type":"object","properties":{"refPath":{}}},"classFilter":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"pathRegexes":{"type":"array","items":{"type":"string"}},"k":{"type":"integer"}},"required":["assetPath","classFilter","pathRegexes"]} as const;
 const S_epic_generate_convex_collisions = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"hull_count":{"type":"integer"},"max_hull_verts":{"type":"integer"},"hull_precision":{"type":"integer"}},"required":["mesh"]} as const;
-const S_epic_generate_lods = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"triangle_percents":{"type":"array"}},"required":["mesh","triangle_percents"]} as const;
+const S_epic_generate_lods = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"triangle_percents":{"type":"array","items":{"type":"number"}}},"required":["mesh","triangle_percents"]} as const;
 const S_epic_get_asset_class = {"properties":{"asset_path":{"type":"string"}},"required":["asset_path"]} as const;
 const S_epic_get_asset_tags = {"properties":{"asset_path":{"type":"string"}},"required":["asset_path"]} as const;
 const S_epic_get_bounds = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_dependencies = {"properties":{"asset_path":{"type":"string"}},"required":["asset_path"]} as const;
 const S_epic_get_entry = {"properties":{"string_table":{"type":"object","properties":{"refPath":{}}},"key":{"type":"string"}},"required":["string_table","key"]} as const;
-const S_epic_get_items = {"properties":{"registryName":{"type":"string"},"itemNames":{"type":"array"}},"required":["registryName","itemNames"]} as const;
+const S_epic_get_items = {"properties":{"registryName":{"type":"string"},"itemNames":{"type":"array","items":{"type":"string"}}},"required":["registryName","itemNames"]} as const;
 const S_epic_get_keys = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"}},"required":["curve_table","row_name"]} as const;
 const S_epic_get_lod_count = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_lod_thresholds = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
@@ -45,14 +45,14 @@ const S_epic_get_namespace = {"properties":{"string_table":{"type":"object","pro
 const S_epic_get_plugin_content_paths = {"properties":{"include_engine":{"type":"boolean"}}} as const;
 const S_epic_get_referencers = {"properties":{"asset_path":{"type":"string"}},"required":["asset_path"]} as const;
 const S_epic_get_registry_info = {"properties":{"registryName":{"type":"string"}},"required":["registryName"]} as const;
-const S_epic_get_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array"}},"required":["data_table","row_names"]} as const;
+const S_epic_get_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array","items":{"type":"string"}}},"required":["data_table","row_names"]} as const;
 const S_epic_get_schema = {"properties":{"registryName":{"type":"string"}},"required":["registryName"]} as const;
 const S_epic_get_schema__data_table_tools = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}}},"required":["data_table"]} as const;
 const S_epic_get_size = {"properties":{"texture":{"type":"object","properties":{"refPath":{}}}},"required":["texture"]} as const;
 const S_epic_get_table_id = {"properties":{"string_table":{"type":"object","properties":{"refPath":{}}}},"required":["string_table"]} as const;
 const S_epic_get_triangle_count = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"lod_index":{"type":"integer"}},"required":["mesh"]} as const;
 const S_epic_get_vertex_count = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"lod_index":{"type":"integer"}},"required":["mesh"]} as const;
-const S_epic_import_file = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"},"interp_mode":{"type":"string"}},"required":["folder_path","asset_name","source_file","interp_mode"]} as const;
+const S_epic_import_file = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"},"interp_mode":{"type":"string","enum":["RCIM_Linear","RCIM_Constant","RCIM_Cubic","RCIM_None"]}},"required":["folder_path","asset_name","source_file","interp_mode"]} as const;
 const S_epic_import_file__data_table_tools = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"},"schema":{"type":"object","properties":{"refPath":{}}}},"required":["folder_path","asset_name","source_file","schema"]} as const;
 const S_epic_import_file__static_mesh_tools = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"},"import_materials":{"type":"boolean"},"import_textures":{"type":"boolean"},"combine_meshes":{"type":"boolean"}},"required":["folder_path","asset_name","source_file"]} as const;
 const S_epic_import_file__string_table_tools = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"}},"required":["folder_path","asset_name","source_file"]} as const;
@@ -75,19 +75,19 @@ const S_epic_remove_collisions = {"properties":{"mesh":{"type":"object","propert
 const S_epic_remove_entry = {"properties":{"string_table":{"type":"object","properties":{"refPath":{}}},"key":{"type":"string"}},"required":["string_table","key"]} as const;
 const S_epic_remove_lods = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_remove_row = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"}},"required":["curve_table","row_name"]} as const;
-const S_epic_remove_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array"}},"required":["data_table","row_names"]} as const;
+const S_epic_remove_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"row_names":{"type":"array","items":{"type":"string"}}},"required":["data_table","row_names"]} as const;
 const S_epic_rename_row = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"new_row_name":{"type":"string"}},"required":["curve_table","row_name","new_row_name"]} as const;
 const S_epic_rename_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"renames":{"type":"object"}},"required":["data_table","renames"]} as const;
-const S_epic_save_assets = {"properties":{"asset_paths":{"type":"array"}},"required":["asset_paths"]} as const;
-const S_epic_search = {"properties":{"query":{"type":"string"},"classFilter":{"type":"array"},"pathRegexes":{"type":"array"},"k":{"type":"integer"}},"required":["query","classFilter","pathRegexes"]} as const;
+const S_epic_save_assets = {"properties":{"asset_paths":{"type":"array","items":{"type":"string"}}},"required":["asset_paths"]} as const;
+const S_epic_search = {"properties":{"query":{"type":"string"},"classFilter":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"pathRegexes":{"type":"array","items":{"type":"string"}},"k":{"type":"integer"}},"required":["query","classFilter","pathRegexes"]} as const;
 const S_epic_search_row_structs = {"properties":{"struct_name":{"type":"string"}}} as const;
 const S_epic_set_entry = {"properties":{"string_table":{"type":"object","properties":{"refPath":{}}},"key":{"type":"string"},"value":{"type":"string"}},"required":["string_table","key","value"]} as const;
-const S_epic_set_keys = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"keys":{"type":"array"}},"required":["curve_table","row_name","keys"]} as const;
-const S_epic_set_lod_thresholds = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"thresholds":{"type":"array"}},"required":["mesh","thresholds"]} as const;
+const S_epic_set_keys = {"properties":{"curve_table":{"type":"object","properties":{"refPath":{}}},"row_name":{"type":"string"},"keys":{"type":"array","items":{"type":"object","properties":{"time":{"type":"number"},"value":{"type":"number"}}}}},"required":["curve_table","row_name","keys"]} as const;
+const S_epic_set_lod_thresholds = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"thresholds":{"type":"array","items":{"type":"number"}}},"required":["mesh","thresholds"]} as const;
 const S_epic_set_material = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"slot_name":{"type":"string"},"material":{"type":"object","properties":{"refPath":{}}}},"required":["mesh","slot_name","material"]} as const;
 const S_epic_set_nanite_enabled = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"enabled":{"type":"boolean"}},"required":["mesh","enabled"]} as const;
 const S_epic_set_rows = {"properties":{"data_table":{"type":"object","properties":{"refPath":{}}},"values":{"type":"string"}},"required":["data_table","values"]} as const;
-const S_epic_update_metadata_tags = {"properties":{"asset_path":{"type":"string"},"set_tags":{"type":"object"},"remove_tags":{"type":"array"}},"required":["asset_path"]} as const;
+const S_epic_update_metadata_tags = {"properties":{"asset_path":{"type":"string"},"set_tags":{"type":"object"},"remove_tags":{"type":"array","items":{"type":"string"}}},"required":["asset_path"]} as const;
 const S_epic_write_file = {"properties":{"file_path":{"type":"string"},"content":{"type":"string"}},"required":["file_path","content"]} as const;
 
 /** 76 wrapped engine tools routed to the `asset` category. */
@@ -479,13 +479,13 @@ export const schema: Record<string, z.ZodType> = {
   asset_name: z.string().optional(),
   asset_path: z.string().optional(),
   asset_paths: z.array(z.unknown()).optional(),
-  asset_type: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  assetPath: z.union([z.string(), z.record(z.unknown())]).optional().describe("SoftObjectPath of the reference asset."),
+  asset_type: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  assetPath: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("SoftObjectPath of the reference asset."),
   classFilter: z.array(z.unknown()).optional().describe("Same semantics as Search::ClassFilter. See Search for the list of currently-indexed base classes. Pass an empty array for no class filter."),
   combine_meshes: z.boolean().optional(),
   content: z.string().optional(),
-  curve_table: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  data_table: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  curve_table: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  data_table: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   default_value: z.number().optional(),
   enabled: z.boolean().optional(),
   file_path: z.string().optional(),
@@ -501,9 +501,9 @@ export const schema: Record<string, z.ZodType> = {
   key: z.unknown().optional(),
   keys: z.array(z.unknown()).optional(),
   lod_index: z.number().optional(),
-  material: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  material: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   max_hull_verts: z.number().optional(),
-  mesh: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  mesh: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   name: z.string().optional(),
   new_path: z.string().optional(),
   new_row_name: z.string().optional(),
@@ -513,19 +513,19 @@ export const schema: Record<string, z.ZodType> = {
   recursive: z.boolean().optional(),
   registryName: z.string().optional().describe("The registry name."),
   remove_tags: z.array(z.unknown()).optional(),
-  renames: z.record(z.unknown()).optional(),
+  renames: z.record(z.string(), z.unknown()).optional(),
   root_path: z.string().optional(),
   row_name: z.string().optional(),
   row_names: z.array(z.unknown()).optional(),
-  schema: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  set_tags: z.record(z.unknown()).optional(),
+  schema: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  set_tags: z.record(z.string(), z.unknown()).optional(),
   slot_name: z.string().optional(),
   source_file: z.string().optional(),
-  string_table: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  string_table: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   struct_name: z.string().optional(),
-  structFilter: z.union([z.string(), z.record(z.unknown())]).optional().describe("If non-null, only registries whose item struct inherits from this struct are returned."),
-  tags: z.record(z.unknown()).optional(),
-  texture: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  structFilter: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("If non-null, only registries whose item struct inherits from this struct are returned."),
+  tags: z.record(z.string(), z.unknown()).optional(),
+  texture: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   thresholds: z.array(z.unknown()).optional(),
   triangle_percents: z.array(z.unknown()).optional(),
   value: z.string().optional(),

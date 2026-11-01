@@ -10,6 +10,7 @@ export const widgetTool: ToolDef = categoryTool(
   "UMG Widget Blueprints, Editor Utility Widgets, and Editor Utility Blueprints. One parameter contract across every action (#798): the asset is always `assetPath`, an Unreal package path such as `/Game/UI/WBP_Example`; a widget inside the tree is always `widgetName`; its parent panel is always `parentWidgetName`; arguments for any wrapped `epic_*` action go in `input`, and a top-level `assetPath` is folded into the asset reference of the wrapped tool for you. A `.uasset` suffix, an object suffix (`.WBP_Example`), backslashes, and the legacy `path` / `widgetBlueprintPath` / `widgetBlueprint` spellings are accepted and normalized. Create actions take `assetPath` too; `name` plus `packagePath` remains valid and is composed into it. See [Widget parameter contract](widget-parameters.md).",
   {
     read_tree:         specBp("read", "Read widget hierarchy.", "read_widget_tree"),
+    check_structure:   specBp("read", "Check the object ownership UWidgetBlueprint::ValidateGeneratedClass asserts, the usual suspect when a Widget Blueprint hangs or crashes the editor on compile or load: the designer WidgetTree is outered to the blueprint and every widget in it to that tree, and the generated class's archetype tree (the _C:WidgetTree prototype) is outered to the class and every widget in it to that archetype. Every object comes back with its path, expectedOuter, actualOuter and pass, plus unreachableWidgets (owned by the tree but in no hierarchy), and a pass/failures summary (#1350).", "check_widget_structure"),
     get_details:       specBp("read", "Inspect widget (curated subset).", "get_widget_details"),
     get_properties:    specBp("read", "Full reflected property dump for a widget - every UPROPERTY (RenderOpacity, Visibility, ColorAndOpacity, Border padding/colors, Image brush TintColor/ImageSize, fonts, etc.) plus the slot block, for diagnosing visual bugs get_details omits. Pass includeSubtree to also dump children (#547).", "get_widget_properties"),
     list_bindings:     specBp("read", "List designer property bindings on a WidgetBlueprint (the UE 5.7 Python API keeps them protected). Returns {widgetName, propertyName, functionName, bindingType}. Optional filterWidgetName/filterProperty (#530).", "list_widget_bindings"),
@@ -45,7 +46,7 @@ export const widgetTool: ToolDef = categoryTool(
     // per-direction fields stay reachable by widget(set_style) afterwards.
     set_navigation: specBp("mutate", "Write UMG navigation rules on a widget: rule is Escape, Explicit, Wrap, Stop, Custom or CustomBoundary, direction is Up, Down, Left, Right, Next or Previous, and widgetToFocus names the target for Explicit. Creates the UWidgetNavigation subobject that set_property cannot make. Pass one write as widgetName + direction + rule, or many as rules[] of {widgetName, direction, rule, widgetToFocus}; the whole batch is validated before anything is written.", "set_widget_navigation"),
     clear_navigation: specBp("mutate", "Reset navigation rules on a widget back to Escape. Omit direction to clear all six. Clearing what is already clear reports unchanged.", "clear_widget_navigation"),
-    restore_navigation: specBp("mutate", "Restore navigation rules from a captured snapshot - the `previous` array that set_navigation and clear_navigation put in their rollback payload, so a failed flow can be undone by hand as well as by the runner.", "restore_widget_navigation"),
+    restore_navigation: { ...specBp("mutate", "Restore navigation rules from a captured snapshot - the `previous` array that set_navigation and clear_navigation put in their rollback payload, so a failed flow can be undone by hand as well as by the runner.", "restore_widget_navigation"), destructive: false },
     audit_focus_chain: specBp("read", "Read-only report over the whole widget tree: which widgets can take focus, their explicit navigation edges, widgets reachable from none of them, edges pointing at a missing/invisible/unfocusable target, and directions whose opposite does not lead back.", "audit_widget_focus_chain"),
     audit_accessibility: specBp("read", "Read-only accessibility report over the whole widget tree: font sizes under minFontSize, interactive widgets whose authored hit area is under minHitSize, and what could not be checked from authored values alone.", "audit_widget_accessibility"),
     get_runtime_focus_path: specBp("read", "Read the live Slate focus path for a user index in PIE - which widget holds focus and the chain of widgets above it. Requires a running PIE or Game world; the editor's own focus is never reported.", "get_runtime_focus_path"),
@@ -63,6 +64,10 @@ export const widgetTool: ToolDef = categoryTool(
     // are idempotent by assetPath + widgetName, so a retry is safe.
     add_widget: {
       ...specBp("mutate", "Add widget to widget tree. Idempotent by assetPath + widgetName: passing widgetName makes a retry safe, and the result carries requestedWidgetName/persistedWidgetName/renamed plus compileStatus.", "add_widget"),
+      timeoutMs: 120_000,
+    },
+    build_tree: {
+      ...specBp("mutate", "Build a nested widget subtree in one call (#1300). tree is one node {widgetClass, widgetName?, properties?, children?}, children nesting the same shape; properties take set_widget_property names, slot.* included, with JSON values (a string, number or bool goes through set_widget_property's routes, an object or array through the JSON setter). The whole spec is validated (classes, panels, unique and unused names) before anything is built, any failure undoes every widget it built, and the blueprint is compiled and saved once. Lands under parentWidgetName, else the root panel, else becomes the root. The one rollback is remove_widget on the subtree root, which removes everything under it. Wrap several siblings in a panel node.", "build_tree"),
       timeoutMs: 120_000,
     },
     remove_widget: {
@@ -110,7 +115,7 @@ export const widgetTool: ToolDef = categoryTool(
     // transport does not strip them before the normalizer can fold them in.
     path: z.string().optional().describe("Legacy alias for assetPath. Use assetPath (#798)"),
     widgetBlueprintPath: z.string().optional().describe("Alias for assetPath. Use assetPath (#798)"),
-    widgetBlueprint: z.union([z.string(), z.record(z.unknown())]).optional().describe("Alias for assetPath, also accepted as the engine's {refPath} object reference. Use assetPath (#798)"),
+    widgetBlueprint: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Alias for assetPath, also accepted as the engine's {refPath} object reference. Use assetPath (#798)"),
     widgetDisplayName: z.string().optional().describe("Alias for widgetName. Use widgetName (#798)"),
     parentWidget: z.string().optional().describe("Alias for parentWidgetName. Use parentWidgetName (#798)"),
   },

@@ -106,6 +106,7 @@ private:
 	// issues #182/#183: C++ class CDO property access
 	static TSharedPtr<FJsonValue> SetCdoProperty(const TSharedPtr<FJsonObject>& Params);
 	static TSharedPtr<FJsonValue> GetCdoProperties(const TSharedPtr<FJsonObject>& Params);
+	static TSharedPtr<FJsonValue> CompareClassDefaults(const TSharedPtr<FJsonObject>& Params);
 
 	// issue #195: run construction script and inspect resulting components
 	static TSharedPtr<FJsonValue> RunConstructionScript(const TSharedPtr<FJsonObject>& Params);
@@ -125,6 +126,7 @@ private:
 	// #1166: many Blueprints to disk in one call, and a report-only audit of
 	// unused and unreachable logic. Defined in BlueprintHandlers_Audit.cpp.
 	static TSharedPtr<FJsonValue> ExportBlueprintBatch(const TSharedPtr<FJsonObject>& Params);
+	static TSharedPtr<FJsonValue> ListSubclasses(const TSharedPtr<FJsonObject>& Params);
 	static TSharedPtr<FJsonValue> AuditDeadCode(const TSharedPtr<FJsonObject>& Params);
 
 	// #419: SetCapsuleSize on CapsuleComponent BP templates (UFUNCTION setter

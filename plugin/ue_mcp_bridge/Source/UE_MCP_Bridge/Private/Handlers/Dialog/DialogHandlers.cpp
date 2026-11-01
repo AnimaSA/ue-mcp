@@ -41,15 +41,21 @@
 #include "Misc/MessageDialog.h"     // #603 re-show real dialog
 #include "GenericPlatform/GenericPlatformMisc.h" // EAppMsgCategory
 #include "HAL/PlatformTime.h"
+#include "HAL/PlatformMisc.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Framework/Docking/TabManager.h"
 #include "Widgets/SWindow.h"
+#include "Widgets/IToolTip.h"
+#include "Widgets/SToolTip.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/Text/SRichTextBlock.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 
 // Static member definitions
 TArray<FDialogHandlers::FDialogPolicy> FDialogHandlers::Policies;
-FDelegateHandle FDialogHandlers::OriginalDelegateHandle;
+decltype(FCoreDelegates::ModalMessageDialog) FDialogHandlers::PreviousModalMessageDialog;
+FDelegateHandle FDialogHandlers::OurDialogHandle;
 bool FDialogHandlers::bHookInstalled = false;
 
 // A NAMED namespace, not an anonymous one: this module is a unity build, so an
@@ -108,6 +114,41 @@ namespace MCPDialogPolicy
 		}
 	}
 
+	/** Whether text names an IDE or a source code editor. */
+	static bool NamesAnIde(const FString& Text)
+	{
+		const FString Lower = Normalise(Text);
+		for (const TCHAR* Phrase : { TEXT("visual studio"), TEXT("vs code"), TEXT("source code editor"), TEXT("code editor") })
+		{
+			if (Lower.Contains(Phrase)) return true;
+		}
+		TArray<FString> Words;
+		FString Word;
+		for (const TCHAR C : Lower)
+		{
+			if (FChar::IsAlnum(C)) { Word.AppendChar(C); continue; }
+			if (!Word.IsEmpty()) { Words.Add(Word); Word.Reset(); }
+		}
+		if (!Word.IsEmpty()) Words.Add(Word);
+		for (const TCHAR* Name : { TEXT("ide"), TEXT("vscode"), TEXT("rider"), TEXT("xcode"), TEXT("devenv") })
+		{
+			if (Words.Contains(Name)) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether pressing this button would open an IDE: its label names one, or
+	 * the dialog asks about one and the button is the one that agrees.
+	 */
+	static bool OpensAnIde(const FString& Label, const FString& Message)
+	{
+		if (NamesAnIde(Label)) return true;
+		if (!NamesAnIde(Message)) return false;
+		const FString L = Normalise(Label);
+		return L == TEXT("yes") || L == TEXT("ok") || L == TEXT("open") || L == TEXT("yes to all") || L == TEXT("continue");
+	}
+
 	/** Index of the first button whose label equals Needle once normalised. */
 	static int32 FindExact(const TArray<FDialogHandlers::FModalButton>& Buttons, const FString& Needle)
 	{
@@ -163,6 +204,154 @@ namespace MCPDialogPolicy
 	// A modal we deliberately left alone, so the reason is logged once rather
 	// than every frame of the modal loop.
 	static const SWindow* LastDeclinedWindow = nullptr;
+
+	/** One button an FMessageDialog of some type shows, with the labels it goes by. */
+	struct FMessageDialogButton
+	{
+		EAppReturnType::Type Answer;
+		TArray<FString> Labels;
+	};
+
+	static FMessageDialogButton MessageButton(EAppReturnType::Type Answer)
+	{
+		switch (Answer)
+		{
+		case EAppReturnType::Yes:      return { Answer, { TEXT("Yes") } };
+		case EAppReturnType::No:       return { Answer, { TEXT("No") } };
+		case EAppReturnType::Ok:       return { Answer, { TEXT("OK") } };
+		case EAppReturnType::Cancel:   return { Answer, { TEXT("Cancel") } };
+		case EAppReturnType::Retry:    return { Answer, { TEXT("Retry"), TEXT("Try Again") } };
+		case EAppReturnType::Continue: return { Answer, { TEXT("Continue") } };
+		case EAppReturnType::YesAll:   return { Answer, { TEXT("Yes to All"), TEXT("Yes All"), TEXT("YesAll") } };
+		case EAppReturnType::NoAll:    return { Answer, { TEXT("No to All"), TEXT("No All"), TEXT("NoAll") } };
+		default:                       return { Answer, {} };
+		}
+	}
+
+	/** The buttons an FMessageDialog of this type offers, in layout order. */
+	static TArray<FMessageDialogButton> MessageDialogButtons(EAppMsgType::Type MsgType)
+	{
+		TArray<EAppReturnType::Type> Answers;
+		switch (MsgType)
+		{
+		case EAppMsgType::Ok:                     Answers = { EAppReturnType::Ok }; break;
+		case EAppMsgType::YesNo:                  Answers = { EAppReturnType::Yes, EAppReturnType::No }; break;
+		case EAppMsgType::OkCancel:               Answers = { EAppReturnType::Ok, EAppReturnType::Cancel }; break;
+		case EAppMsgType::YesNoCancel:            Answers = { EAppReturnType::Yes, EAppReturnType::No, EAppReturnType::Cancel }; break;
+		case EAppMsgType::CancelRetryContinue:    Answers = { EAppReturnType::Cancel, EAppReturnType::Retry, EAppReturnType::Continue }; break;
+		case EAppMsgType::YesNoYesAllNoAll:       Answers = { EAppReturnType::Yes, EAppReturnType::No, EAppReturnType::YesAll, EAppReturnType::NoAll }; break;
+		case EAppMsgType::YesNoYesAllNoAllCancel: Answers = { EAppReturnType::Yes, EAppReturnType::No, EAppReturnType::YesAll, EAppReturnType::NoAll, EAppReturnType::Cancel }; break;
+		case EAppMsgType::YesNoYesAll:            Answers = { EAppReturnType::Yes, EAppReturnType::No, EAppReturnType::YesAll }; break;
+		default: break;
+		}
+		TArray<FMessageDialogButton> Out;
+		for (const EAppReturnType::Type Answer : Answers)
+		{
+			Out.Add(MessageButton(Answer));
+		}
+		return Out;
+	}
+
+	/** The answer a label names among Buttons: exact first, then substring. */
+	static bool FindMessageAnswer(const TArray<FMessageDialogButton>& Buttons, const FString& Label, EAppReturnType::Type& OutAnswer)
+	{
+		const FString Want = Normalise(Label);
+		if (Want.IsEmpty())
+		{
+			return false;
+		}
+		for (const FMessageDialogButton& Button : Buttons)
+		{
+			for (const FString& Offered : Button.Labels)
+			{
+				if (Normalise(Offered) == Want)
+				{
+					OutAnswer = Button.Answer;
+					return true;
+				}
+			}
+		}
+		for (const FMessageDialogButton& Button : Buttons)
+		{
+			for (const FString& Offered : Button.Labels)
+			{
+				if (Normalise(Offered).Contains(Want))
+				{
+					OutAnswer = Button.Answer;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The button an FMessageDialog of this type offers for a response, by
+	 * meaning: the response itself, else its nearest equivalent there. An
+	 * OK/Cancel dialog has no Yes or No, so yes answers OK and no answers
+	 * Cancel; returning a value the dialog does not offer is read by the caller
+	 * as whatever it tests for, which let "no" continue a rename (#1334).
+	 */
+	static bool OfferedAnswerFor(EAppMsgType::Type MsgType, EAppReturnType::Type Response, EAppReturnType::Type& OutAnswer)
+	{
+		TArray<EAppReturnType::Type> Preference;
+		switch (Response)
+		{
+		case EAppReturnType::Yes:      Preference = { EAppReturnType::Yes, EAppReturnType::Ok, EAppReturnType::Continue }; break;
+		case EAppReturnType::Ok:       Preference = { EAppReturnType::Ok, EAppReturnType::Yes, EAppReturnType::Continue }; break;
+		case EAppReturnType::Continue: Preference = { EAppReturnType::Continue, EAppReturnType::Ok, EAppReturnType::Yes }; break;
+		case EAppReturnType::YesAll:   Preference = { EAppReturnType::YesAll, EAppReturnType::Yes, EAppReturnType::Ok }; break;
+		case EAppReturnType::No:       Preference = { EAppReturnType::No, EAppReturnType::Cancel }; break;
+		case EAppReturnType::NoAll:    Preference = { EAppReturnType::NoAll, EAppReturnType::No, EAppReturnType::Cancel }; break;
+		case EAppReturnType::Cancel:   Preference = { EAppReturnType::Cancel, EAppReturnType::No }; break;
+		default:                       Preference = { Response }; break;
+		}
+		const TArray<FMessageDialogButton> Offered = MessageDialogButtons(MsgType);
+		for (const EAppReturnType::Type Want : Preference)
+		{
+			for (const FMessageDialogButton& Button : Offered)
+			{
+				if (Button.Answer == Want)
+				{
+					OutAnswer = Want;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** The first response keyword whose synonyms carry Label, so a refusal can name it (#1421). */
+	static bool ResponseForButtonLabel(const FString& Label, EAppReturnType::Type& OutAnswer)
+	{
+		const FString Want = Normalise(Label);
+		for (EAppReturnType::Type Candidate : { EAppReturnType::Yes, EAppReturnType::No, EAppReturnType::Ok, EAppReturnType::Cancel,
+			EAppReturnType::Retry, EAppReturnType::Continue, EAppReturnType::YesAll, EAppReturnType::NoAll })
+		{
+			for (const FString& Synonym : SynonymsFor(Candidate))
+			{
+				if (Normalise(Synonym) == Want)
+				{
+					OutAnswer = Candidate;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** The response keyword a label names on some message dialog, for reporting. */
+	static bool ResponseNamedByLabel(const FString& Label, EAppReturnType::Type& OutAnswer)
+	{
+		return FindMessageAnswer(MessageDialogButtons(EAppMsgType::YesNoYesAllNoAllCancel), Label, OutAnswer)
+			|| FindMessageAnswer(MessageDialogButtons(EAppMsgType::CancelRetryContinue), Label, OutAnswer)
+			|| FindMessageAnswer(MessageDialogButtons(EAppMsgType::Ok), Label, OutAnswer);
+	}
+
+	// Recent answered dialogs, newest last, bounded. Game thread only.
+	static TArray<FDialogHandlers::FAnsweredDialog> AnsweredDialogs;
+	static int32 AnsweredDialogSerial = 0;
+	static const int32 MaxAnsweredDialogs = 16;
 }
 
 void FDialogHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
@@ -202,6 +391,24 @@ void FDialogHandlers::RegisterHandlers(FMCPHandlerRegistry& Registry)
 		}),
 	}, MCPSpec::AtLeastOne({ { TEXT("buttonLabel") }, { TEXT("buttonIndex") }, { TEXT("dialogAction") } })
 		.ContractExempt(TEXT("presses a button on the active modal dialog")));
+
+	// #1231: every open modal and floating window, not only the one the gate
+	// describes, addressed by the windowId list_windows reports.
+	Registry.RegisterHandler(TEXT("list_windows"), &ListWindows, {
+		MCPParam::Optional(TEXT("windowId"), EType::Integer, TEXT("Describe only this window, by the id list_windows or list_dialogs reported")),
+		MCPParam::Optional(TEXT("maxTexts"), EType::Integer, TEXT("Texts reported per window (default 200)")),
+		MCPParam::Optional(TEXT("maxTextChars"), EType::Integer, TEXT("Characters kept per text (default 2000)")),
+		MCPParam::Optional(TEXT("maxButtons"), EType::Integer, TEXT("Buttons reported per window (default 200)")),
+	});
+	Registry.RegisterHandler(TEXT("press_window_button"), &PressWindowButton, {
+		MCPParam::Required(TEXT("windowId"), EType::Integer, TEXT("Window to press a button on, by the id list_windows reported")),
+		MCPParam::Optional(TEXT("buttonLabel"), EType::String, TEXT("Label of the button to press, matched exactly first, then as a substring; refused when ambiguous")),
+		MCPParam::Optional(TEXT("buttonIndex"), EType::Number, TEXT("Index of the button to press, in the order list_windows reports")),
+	}, MCPSpec::ExactlyOne({ { TEXT("buttonLabel") }, { TEXT("buttonIndex") } })
+		.ContractExempt(TEXT("presses a button on an open editor window")));
+	Registry.RegisterHandler(TEXT("close_window"), &CloseWindowById, {
+		MCPParam::Required(TEXT("windowId"), EType::Integer, TEXT("Window to close, by the id list_windows reported")),
+	}, MCPSpec::ContractExempt(TEXT("closes an open editor window")));
 }
 
 void FDialogHandlers::InstallDialogHook()
@@ -219,7 +426,9 @@ void FDialogHandlers::InstallDialogHook()
 	// This delegate is only half the coverage. Slate modal WINDOWS never reach
 	// it; ApplyPolicyToActiveModal answers those, driven from the modal-loop
 	// tick hook installed by FMCPEngineStatusHooks.
+	PreviousModalMessageDialog = FCoreDelegates::ModalMessageDialog;
 	FCoreDelegates::ModalMessageDialog.BindStatic(&FDialogHandlers::HandleModalDialogV2);
+	OurDialogHandle = FCoreDelegates::ModalMessageDialog.GetHandle();
 	bHookInstalled = true;
 
 	UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Dialog hook installed (ModalMessageDialog delegate bound)"));
@@ -232,16 +441,22 @@ void FDialogHandlers::RemoveDialogHook()
 		return;
 	}
 
-	FCoreDelegates::ModalMessageDialog.Unbind();
+	// Put back what was there, unless something rebound the delegate since.
+	if (FCoreDelegates::ModalMessageDialog.GetHandle() == OurDialogHandle)
+	{
+		FCoreDelegates::ModalMessageDialog = PreviousModalMessageDialog;
+	}
+	PreviousModalMessageDialog.Unbind();
+	OurDialogHandle.Reset();
 	bHookInstalled = false;
 	Policies.Empty();
 
 	UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Dialog hook removed"));
 }
 
-EAppReturnType::Type FDialogHandlers::HandleModalDialogV2(EAppMsgCategory /*Category*/, EAppMsgType::Type MsgType, const FText& Text, const FText& Title)
+EAppReturnType::Type FDialogHandlers::HandleModalDialogV2(EAppMsgCategory Category, EAppMsgType::Type MsgType, const FText& Text, const FText& Title)
 {
-	return HandleModalDialog(MsgType, Text, Title);
+	return HandleModalDialog(Category, MsgType, Text, Title);
 }
 
 auto FDialogHandlers::FindMatchingPolicy(const FString& Title, const FString& Message) -> const FDialogPolicy*
@@ -354,7 +569,12 @@ bool FDialogHandlers::ApplyPolicyToActiveModal()
 	// Nothing else can put a policy in the list, which is what keeps this from
 	// pressing a button on a dialog nobody asked about.
 	FString Reason;
-	const int32 Index = ResolveButtonForPolicy(*Policy, Buttons, Reason);
+	int32 Index = ResolveButtonForPolicy(*Policy, Buttons, Reason);
+	if (Buttons.IsValidIndex(Index) && OpensAnIde(Buttons[Index].Label, Message))
+	{
+		Reason = FString::Printf(TEXT("'%s' opens an IDE or source code editor, which no policy presses"), *Buttons[Index].Label);
+		Index = INDEX_NONE;
+	}
 	if (Index == INDEX_NONE)
 	{
 		if (WindowId != LastDeclinedWindow)
@@ -374,6 +594,7 @@ bool FDialogHandlers::ApplyPolicyToActiveModal()
 	UE_LOG(LogMCPBridge, Log,
 		TEXT("[UE-MCP] Modal '%s' answered by policy '%s': pressed '%s' of [%s]"),
 		*Title, *Policy->Pattern, *Buttons[Index].Label, *JoinLabels(Buttons));
+	NoteAnsweredDialog(Title, Message, Buttons[Index].Label, TEXT("policy"));
 
 	// SimulateClick, for the same reason respond_to_dialog uses it: synthetic
 	// mouse events bypass the capture bookkeeping SButton uses to decide a
@@ -384,47 +605,110 @@ bool FDialogHandlers::ApplyPolicyToActiveModal()
 	return true;
 }
 
-EAppReturnType::Type FDialogHandlers::HandleModalDialog(EAppMsgType::Type MsgType, const FText& Text, const FText& Title)
+bool FDialogHandlers::ResolveMessageDialogAnswer(const FDialogPolicy& Policy, EAppMsgType::Type MsgType, EAppReturnType::Type& OutAnswer, FString& OutReason)
+{
+	using namespace MCPDialogPolicy;
+
+	OutReason.Empty();
+	const TArray<FMessageDialogButton> Offered = MessageDialogButtons(MsgType);
+	if (!Policy.ButtonLabel.IsEmpty() && FindMessageAnswer(Offered, Policy.ButtonLabel, OutAnswer))
+	{
+		return true;
+	}
+	// A label this dialog does not carry still answers by the response it names
+	// (Yes on an OK/Cancel dialog is OK), as an explicit response does.
+	const bool bAnswersByResponse = Policy.ButtonLabel.IsEmpty() || Policy.bHasResponse;
+	if (bAnswersByResponse && OfferedAnswerFor(MsgType, Policy.Response, OutAnswer))
+	{
+		return true;
+	}
+	TArray<FString> Labels;
+	for (const FMessageDialogButton& Button : Offered)
+	{
+		Labels.Add(Button.Labels.Num() > 0 ? Button.Labels[0] : FString());
+	}
+	OutReason = bAnswersByResponse
+		? FString::Printf(TEXT("response '%s' has no equivalent among [%s]"), *ResponseTypeToString(Policy.Response), *FString::Join(Labels, TEXT(", ")))
+		: FString::Printf(TEXT("buttonLabel '%s' matches none of [%s] and the policy has no response keyword"), *Policy.ButtonLabel, *FString::Join(Labels, TEXT(", ")));
+	return false;
+}
+
+void FDialogHandlers::NoteAnsweredDialog(const FString& Title, const FString& Message, const FString& Answer, const TCHAR* AnsweredBy)
+{
+	using namespace MCPDialogPolicy;
+
+	FAnsweredDialog Entry;
+	Entry.Serial = ++AnsweredDialogSerial;
+	Entry.Title = Title;
+	Entry.Message = Message;
+	Entry.Answer = Answer;
+	Entry.AnsweredBy = AnsweredBy;
+	AnsweredDialogs.Add(MoveTemp(Entry));
+	if (AnsweredDialogs.Num() > MaxAnsweredDialogs)
+	{
+		AnsweredDialogs.RemoveAt(0, AnsweredDialogs.Num() - MaxAnsweredDialogs);
+	}
+}
+
+int32 FDialogHandlers::GetAnsweredDialogSerial()
+{
+	return MCPDialogPolicy::AnsweredDialogSerial;
+}
+
+TArray<FDialogHandlers::FAnsweredDialog> FDialogHandlers::AnsweredDialogsSince(int32 Serial)
+{
+	TArray<FAnsweredDialog> Out;
+	for (const FAnsweredDialog& Entry : MCPDialogPolicy::AnsweredDialogs)
+	{
+		if (Entry.Serial > Serial)
+		{
+			Out.Add(Entry);
+		}
+	}
+	return Out;
+}
+
+EAppReturnType::Type FDialogHandlers::HandleModalDialog(EAppMsgCategory Category, EAppMsgType::Type MsgType, const FText& Text, const FText& Title)
 {
 	FString MessageStr = Text.ToString();
 	FString TitleStr = Title.ToString();
 
-	// A policy a caller armed is a standing instruction, so it answers.
-	for (const FDialogPolicy& Policy : Policies)
+	// A policy a caller armed is a standing instruction, so it answers. Its
+	// buttonLabel names one of the buttons this dialog type offers (#1334).
+	if (const FDialogPolicy* Policy = FindMatchingPolicy(TitleStr, MessageStr))
 	{
-		if (Policy.Pattern.IsEmpty())
+		EAppReturnType::Type Answer = EAppReturnType::Cancel;
+		FString Reason;
+		const bool bResolved = ResolveMessageDialogAnswer(*Policy, MsgType, Answer, Reason);
+		// A message box that asks about an IDE is never agreed to: Yes or OK is what opens it.
+		if (bResolved && MCPDialogPolicy::OpensAnIde(ResponseTypeToString(Answer), MessageStr))
 		{
-			continue;
+			UE_LOG(LogMCPBridge, Warning, TEXT("[UE-MCP] Dialog '%s' matched policy '%s' but its answer would open an IDE, so it is left unanswered."),
+				*TitleStr, *Policy->Pattern);
 		}
-		if (MessageStr.Contains(Policy.Pattern) || TitleStr.Contains(Policy.Pattern))
+		else if (bResolved)
 		{
-			UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Dialog answered by the policy a caller armed: pattern='%s' title='%s' response=%s"),
-				*Policy.Pattern, *TitleStr, *ResponseTypeToString(Policy.Response));
-			return Policy.Response;
+			UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Dialog answered by the policy a caller armed: pattern='%s' title='%s' answer=%s"),
+				*Policy->Pattern, *TitleStr, *ResponseTypeToString(Answer));
+			NoteAnsweredDialog(TitleStr, MessageStr, ResponseTypeToString(Answer), TEXT("policy"));
+			return Answer;
 		}
+		UE_LOG(LogMCPBridge, Warning, TEXT("[UE-MCP] Dialog '%s' matched policy '%s' but was not answered: %s"),
+			*TitleStr, *Policy->Pattern, *Reason);
 	}
 
-	// Nothing a caller armed matches, so nobody has said how to answer this and
-	// this module does not get to decide. Detach the hook and re-show the real
-	// dialog.
-	//
-	// #603 did this only for a dialog the person at the keyboard raised, and
-	// SYNTHESIZED an answer for one a bridge request raised, so the request would
-	// not block. That synthesis was the bug in its purest form: on a save prompt
-	// the invented answer was "No", which discards, and the caller was told the
-	// request succeeded while a question they never saw had been answered for
-	// them. Blocking is the honest outcome. The dialog is now on screen, the
-	// status snapshot publishes its title and buttons, and editor(list_dialogs)
-	// and editor(respond_to_dialog) both run while the game thread is parked
-	// inside the modal loop, so the caller can read the exact question and press
-	// the button they choose.
+	// Nothing a caller armed answers this, so it goes to the binding the hook
+	// replaced: the editor's Slate dialog, which the modal-loop tick, the
+	// status snapshot, list_dialogs and respond_to_dialog all reach. Unbinding
+	// and calling FMessageDialog::Open instead fell through to a native
+	// platform box none of them could see (#1272).
 	UE_LOG(LogMCPBridge, Warning,
 		TEXT("[UE-MCP] Modal dialog raised with no policy armed for it, so it is left for a person to answer: title='%s' message='%s'. Read it with editor(list_dialogs) and answer it with editor(respond_to_dialog)."),
 		*TitleStr, *MessageStr);
-	FCoreDelegates::ModalMessageDialog.Unbind();
-	const EAppReturnType::Type UserAnswer = FMessageDialog::Open(MsgType, Text, Title);
-	// Reattach for subsequent dialogs.
-	FCoreDelegates::ModalMessageDialog.BindStatic(&FDialogHandlers::HandleModalDialogV2);
+	const EAppReturnType::Type UserAnswer = PreviousModalMessageDialog.IsBound()
+		? PreviousModalMessageDialog.Execute(Category, MsgType, Text, Title)
+		: FPlatformMisc::MessageBoxExt(MsgType, *MessageStr, *TitleStr);
+	NoteAnsweredDialog(TitleStr, MessageStr, ResponseTypeToString(UserAnswer), TEXT("person"));
 	return UserAnswer;
 }
 
@@ -446,31 +730,54 @@ TSharedPtr<FJsonValue> FDialogHandlers::SetDialogPolicy(const TSharedPtr<FJsonOb
 			*ValidResponseList()));
 	}
 
-	// A response keyword is still required for the FMessageDialog path, which
-	// has to RETURN an EAppReturnType and cannot press a label. A policy given
-	// only a buttonLabel gets Cancel there, which is the non-destructive answer.
+	// On the FMessageDialog path a buttonLabel answers with the button it names
+	// there (#1334). A label-only policy naming no such button leaves the
+	// dialog for a person rather than inventing an answer.
 	EAppReturnType::Type Response = EAppReturnType::Cancel;
-	if (!ResponseStr.IsEmpty())
+	const bool bResponseExplicit = !ResponseStr.IsEmpty();
+	bool bHasResponse = bResponseExplicit;
+	if (bResponseExplicit)
 	{
 		bool bValidResponse = false;
 		Response = ParseResponseType(ResponseStr, bValidResponse);
 		if (!bValidResponse)
 		{
+			// A button label passed as the response is refused with the keyword that presses it (#1421).
+			EAppReturnType::Type Mapped = EAppReturnType::Cancel;
+			if (MCPDialogPolicy::ResponseForButtonLabel(ResponseStr, Mapped))
+			{
+				return MCPError(FString::Printf(
+					TEXT("Unknown response '%s'. That is a button label, not a response keyword: response '%s' presses it, or pass buttonLabel '%s' to press it by name. Valid responses are %s."),
+					*ResponseStr, *ResponseTypeToString(Mapped), *ResponseStr, *ValidResponseList()));
+			}
 			return MCPError(FString::Printf(
-				TEXT("Unknown response '%s'. Valid responses are %s."),
+				TEXT("Unknown response '%s'. Valid responses are %s. To press a button by its label, pass buttonLabel instead."),
 				*ResponseStr, *ValidResponseList()));
 		}
 	}
+	else
+	{
+		bHasResponse = MCPDialogPolicy::ResponseNamedByLabel(ButtonLabel, Response);
+	}
+
+	FDialogPolicy NewPolicy;
+	NewPolicy.Pattern = Pattern;
+	NewPolicy.Response = Response;
+	NewPolicy.ButtonLabel = ButtonLabel;
+	NewPolicy.bResponseExplicit = bResponseExplicit;
+	NewPolicy.bHasResponse = bHasResponse;
+	const FString ResponseOut = PolicyResponseString(NewPolicy);
 
 	// Idempotency: an identical policy is already armed.
 	for (const FDialogPolicy& P : Policies)
 	{
-		if (P.Pattern == Pattern && P.Response == Response && P.ButtonLabel == ButtonLabel)
+		if (P.Pattern == Pattern && P.Response == Response && P.ButtonLabel == ButtonLabel
+			&& P.bResponseExplicit == bResponseExplicit)
 		{
 			auto Existed = MCPSuccess();
 			MCPSetExisted(Existed);
 			Existed->SetStringField(TEXT("pattern"), Pattern);
-			Existed->SetStringField(TEXT("response"), ResponseTypeToString(Response));
+			Existed->SetStringField(TEXT("response"), ResponseOut);
 			Existed->SetStringField(TEXT("buttonLabel"), ButtonLabel);
 			Existed->SetNumberField(TEXT("policyCount"), Policies.Num());
 			// Still worth trying: the policy may have been armed before the
@@ -483,11 +790,6 @@ TSharedPtr<FJsonValue> FDialogHandlers::SetDialogPolicy(const TSharedPtr<FJsonOb
 	// Remove existing policy with same pattern
 	Policies.RemoveAll([&Pattern](const FDialogPolicy& P) { return P.Pattern == Pattern; });
 
-	// Add new policy
-	FDialogPolicy NewPolicy;
-	NewPolicy.Pattern = Pattern;
-	NewPolicy.Response = Response;
-	NewPolicy.ButtonLabel = ButtonLabel;
 	// Appended, because matching is first-wins and every policy in the list was
 	// armed by a caller: two calls in a row must keep the order they were made
 	// in rather than reversing it.
@@ -502,7 +804,7 @@ TSharedPtr<FJsonValue> FDialogHandlers::SetDialogPolicy(const TSharedPtr<FJsonOb
 		: FString::Printf(TEXT(" (button '%s')"), *ButtonLabel);
 	UE_LOG(LogMCPBridge, Warning,
 		TEXT("[UE-MCP] A caller armed a dialog policy: any dialog matching '%s' will be answered with '%s'%s and dismissed WITHOUT being shown. Clear it with editor(clear_dialog_policy)."),
-		*Pattern, *ResponseTypeToString(Response), *ButtonNote);
+		*Pattern, ResponseOut.IsEmpty() ? *ButtonLabel : *ResponseOut, *ButtonNote);
 
 	// Ensure hook is installed
 	if (!bHookInstalled)
@@ -513,9 +815,15 @@ TSharedPtr<FJsonValue> FDialogHandlers::SetDialogPolicy(const TSharedPtr<FJsonOb
 	auto Result = MCPSuccess();
 	MCPSetCreated(Result);
 	Result->SetStringField(TEXT("pattern"), Pattern);
-	Result->SetStringField(TEXT("response"), ResponseTypeToString(Response));
+	Result->SetStringField(TEXT("response"), ResponseOut);
 	Result->SetStringField(TEXT("buttonLabel"), ButtonLabel);
 	Result->SetNumberField(TEXT("policyCount"), Policies.Num());
+	if (!bResponseExplicit)
+	{
+		Result->SetStringField(TEXT("messageDialogNote"), bHasResponse
+			? FString::Printf(TEXT("On a message dialog this label answers '%s', or the nearest button that dialog offers (OK for yes on an OK/Cancel dialog, Cancel for no)."), *ResponseOut)
+			: FString(TEXT("No message dialog button carries this label, so a message dialog this pattern matches is left for a person.")));
+	}
 
 	// A policy armed while a modal is ALREADY up has to answer it now. This
 	// handler is modal-safe, so it runs from inside the modal loop, which is
@@ -571,7 +879,7 @@ TSharedPtr<FJsonValue> FDialogHandlers::ClearDialogPolicy(const TSharedPtr<FJson
 	{
 		TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
 		Entry->SetStringField(TEXT("pattern"), P.Pattern);
-		Entry->SetStringField(TEXT("response"), ResponseTypeToString(P.Response));
+		Entry->SetStringField(TEXT("response"), PolicyResponseString(P));
 		Entry->SetStringField(TEXT("buttonLabel"), P.ButtonLabel);
 		ClearedJson.Add(MakeShared<FJsonValueObject>(Entry));
 	}
@@ -582,7 +890,7 @@ TSharedPtr<FJsonValue> FDialogHandlers::ClearDialogPolicy(const TSharedPtr<FJson
 		// A cleared policy has a real inverse: arm it again exactly as it was.
 		TSharedPtr<FJsonObject> Payload = MakeShared<FJsonObject>();
 		Payload->SetStringField(TEXT("pattern"), Cleared[0].Pattern);
-		Payload->SetStringField(TEXT("response"), ResponseTypeToString(Cleared[0].Response));
+		Payload->SetStringField(TEXT("response"), Cleared[0].bResponseExplicit ? ResponseTypeToString(Cleared[0].Response) : FString());
 		Payload->SetStringField(TEXT("buttonLabel"), Cleared[0].ButtonLabel);
 		MCPSetRollback(Result, TEXT("set_dialog_policy"), Payload);
 	}
@@ -613,7 +921,7 @@ TSharedPtr<FJsonValue> FDialogHandlers::GetDialogPolicy(const TSharedPtr<FJsonOb
 	{
 		TSharedPtr<FJsonObject> P = MakeShared<FJsonObject>();
 		P->SetStringField(TEXT("pattern"), Policy.Pattern);
-		P->SetStringField(TEXT("response"), ResponseTypeToString(Policy.Response));
+		P->SetStringField(TEXT("response"), PolicyResponseString(Policy));
 		P->SetStringField(TEXT("buttonLabel"), Policy.ButtonLabel);
 		// Which policies answer a Slate modal that no bridge request raised.
 		// Constant on purpose. A policy can only get into this list through
@@ -763,6 +1071,394 @@ namespace MCPDialogWindows
 			*OutKind = Found[Best].Kind;
 		}
 		return Found[Best].Window;
+	}
+}
+
+// Window control (#1231): every open modal and floating window, addressed by
+// an id, acted on only where Slate would route a person's input. A NAMED
+// namespace, for the unity-build reason MCPDialogPolicy gives.
+namespace MCPWindowControl
+{
+	/** Weak, so a record never keeps a closed window alive; ids are never reused. */
+	struct FTrackedWindow
+	{
+		int32 Id = 0;
+		TWeakPtr<SWindow> Window;
+	};
+
+	static TArray<FTrackedWindow> TrackedWindows;
+	static int32 NextWindowId = 1;
+
+	static int32 IdForWindow(const TSharedRef<SWindow>& Window)
+	{
+		TrackedWindows.RemoveAll([](const FTrackedWindow& Entry) { return !Entry.Window.IsValid(); });
+		for (const FTrackedWindow& Entry : TrackedWindows)
+		{
+			if (Entry.Window.HasSameObject(&Window.Get()))
+			{
+				return Entry.Id;
+			}
+		}
+		FTrackedWindow NewEntry;
+		NewEntry.Id = NextWindowId++;
+		NewEntry.Window = Window;
+		TrackedWindows.Add(NewEntry);
+		return NewEntry.Id;
+	}
+
+	static void GatherOpenWindows(const TArray<TSharedRef<SWindow>>& Windows, const SWindow* MainWindow, TArray<TSharedRef<SWindow>>& Out)
+	{
+		for (const TSharedRef<SWindow>& Window : Windows)
+		{
+			if (Window->IsRegularWindow() && &Window.Get() != MainWindow)
+			{
+				Out.AddUnique(Window);
+			}
+			GatherOpenWindows(Window->GetChildWindows(), MainWindow, Out);
+		}
+	}
+
+	/**
+	 * Every regular window except the main editor window. GetTopLevelWindows,
+	 * because GetInteractiveTopLevelWindows returns only the modal while one is
+	 * up and would hide the windows behind it.
+	 */
+	static TArray<TSharedRef<SWindow>> OpenWindows()
+	{
+		TArray<TSharedRef<SWindow>> Out;
+		if (!FSlateApplication::IsInitialized())
+		{
+			return Out;
+		}
+		const TSharedPtr<SWindow> MainWindow = FGlobalTabmanager::Get()->GetRootWindow();
+		GatherOpenWindows(FSlateApplication::Get().GetTopLevelWindows(), MainWindow.Get(), Out);
+		return Out;
+	}
+
+	static TSharedPtr<SWindow> FindOpenWindow(int32 WindowId)
+	{
+		const FTrackedWindow* Entry = TrackedWindows.FindByPredicate(
+			[WindowId](const FTrackedWindow& Candidate) { return Candidate.Id == WindowId; });
+		const TSharedPtr<SWindow> Tracked = Entry ? Entry->Window.Pin() : nullptr;
+		if (!Tracked.IsValid())
+		{
+			return nullptr;
+		}
+		// Destruction is queued for the next Slate tick, so alive is not open.
+		for (const TSharedRef<SWindow>& Window : OpenWindows())
+		{
+			if (&Window.Get() == Tracked.Get())
+			{
+				return Tracked;
+			}
+		}
+		return nullptr;
+	}
+
+	/** FSlateApplication::ShouldProcessUserInputMessages, asked of one window. */
+	static bool ReceivesInput(const TSharedRef<SWindow>& Window)
+	{
+		const TSharedPtr<SWindow> ActiveModal = FSlateApplication::Get().GetActiveModalWindow();
+		return !ActiveModal.IsValid() || ActiveModal.Get() == &Window.Get() || Window->IsDescendantOf(ActiveModal);
+	}
+
+	/**
+	 * SButton and the public classes derived from it. Slate has no is-a test
+	 * without RTTI, so the cast to SButton is valid only for a type named here.
+	 */
+	static bool IsButton(const TSharedRef<SWidget>& Widget)
+	{
+		static const FName ButtonType(TEXT("SButton"));
+		static const FName HyperlinkType(TEXT("SHyperlink"));
+		static const FName PrimaryButtonType(TEXT("SPrimaryButton"));
+		static const FName SimpleButtonType(TEXT("SSimpleButton"));
+		const FName Type = Widget->GetType();
+		return Type == ButtonType || Type == HyperlinkType || Type == PrimaryButtonType || Type == SimpleButtonType;
+	}
+
+	/** The text a label widget shows. Editable fields are never read. */
+	static bool ReadDisplayedText(const TSharedRef<SWidget>& Widget, FString& OutText)
+	{
+		static const FName TextBlockType(TEXT("STextBlock"));
+		const FName Type = Widget->GetType();
+		if (Type == TextBlockType)
+		{
+			OutText = StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString();
+			return true;
+		}
+#if WITH_FANCY_TEXT
+		static const FName RichTextBlockType(TEXT("SRichTextBlock"));
+		if (Type == RichTextBlockType)
+		{
+			OutText = StaticCastSharedRef<SRichTextBlock>(Widget)->GetText().ToString();
+			return true;
+		}
+#endif
+		return false;
+	}
+
+	/** A plain tooltip's text, which is how an icon-only button says what it does. */
+	static FString ReadToolTipText(const TSharedRef<SWidget>& Widget)
+	{
+		const TSharedPtr<IToolTip> ToolTip = Widget->GetToolTip();
+		if (!ToolTip.IsValid())
+		{
+			return FString();
+		}
+		const TSharedRef<SWidget> ToolTipWidget = ToolTip->AsWidget();
+		static const FName ToolTipType(TEXT("SToolTip"));
+		if (ToolTipWidget->GetType() != ToolTipType)
+		{
+			return FString();
+		}
+		return StaticCastSharedRef<SToolTip>(ToolTipWidget)->GetTextTooltip().ToString();
+	}
+
+	/** SButton::SimulateClick runs even on a disabled button, so enablement is checked up the tree. */
+	static bool IsEffectivelyEnabled(const TSharedRef<SWidget>& Widget)
+	{
+		for (TSharedPtr<SWidget> Current = Widget; Current.IsValid(); Current = Current->GetParentWidget())
+		{
+			if (!Current->IsEnabled())
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	struct FWindowButton
+	{
+		TSharedPtr<SButton> Button;
+		FString Label;
+		FString ToolTip;
+		bool bEnabled = true;
+	};
+
+	struct FWindowContent
+	{
+		TArray<FString> Texts;
+		TArray<FWindowButton> Buttons;
+	};
+
+	/**
+	 * Depth first over visible widgets. A button's label is the first text
+	 * inside it, and text inside a button belongs to that button.
+	 */
+	static void WalkWindowContent(const TSharedRef<SWidget>& Widget, int32 EnclosingButton, FWindowContent& Out)
+	{
+		if (!Widget->GetVisibility().IsVisible())
+		{
+			return;
+		}
+
+		int32 ButtonIndex = EnclosingButton;
+		if (IsButton(Widget))
+		{
+			FWindowButton Entry;
+			Entry.Button = StaticCastSharedRef<SButton>(Widget);
+			Entry.bEnabled = IsEffectivelyEnabled(Widget);
+			ButtonIndex = Out.Buttons.Add(Entry);
+		}
+
+		FString Text;
+		if (ReadDisplayedText(Widget, Text) && !Text.IsEmpty())
+		{
+			if (ButtonIndex == INDEX_NONE)
+			{
+				Out.Texts.Add(Text);
+			}
+			else if (Out.Buttons[ButtonIndex].Label.IsEmpty())
+			{
+				Out.Buttons[ButtonIndex].Label = Text;
+			}
+		}
+
+		if (FChildren* Children = Widget->GetChildren())
+		{
+			for (int32 Index = 0; Index < Children->Num(); ++Index)
+			{
+				WalkWindowContent(Children->GetChildAt(Index), ButtonIndex, Out);
+			}
+		}
+	}
+
+	static FWindowContent CollectWindowContent(const TSharedRef<SWindow>& Window)
+	{
+		FWindowContent Content;
+		WalkWindowContent(Window, INDEX_NONE, Content);
+
+		const FString Title = Window->GetTitle().ToString();
+		Content.Texts.RemoveAll([&Title](const FString& Text) { return Text == Title; });
+
+		for (FWindowButton& Button : Content.Buttons)
+		{
+			if (Button.Label.IsEmpty() && Button.Button.IsValid())
+			{
+				Button.ToolTip = ReadToolTipText(Button.Button.ToSharedRef());
+			}
+		}
+		return Content;
+	}
+
+	static TSharedPtr<FJsonObject> DescribeWindow(const TSharedRef<SWindow>& Window, const TSharedPtr<SWindow>& GatingWindow)
+	{
+		const TSharedPtr<SWindow> ActiveModal = FSlateApplication::Get().GetActiveModalWindow();
+		TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+		Obj->SetNumberField(TEXT("windowId"), IdForWindow(Window));
+		Obj->SetStringField(TEXT("title"), Window->GetTitle().ToString());
+		Obj->SetBoolField(TEXT("isModal"), Window->IsModalWindow());
+		Obj->SetBoolField(TEXT("isActiveModal"), ActiveModal.Get() == &Window.Get());
+		Obj->SetBoolField(TEXT("receivesInput"), ReceivesInput(Window));
+		Obj->SetBoolField(TEXT("hasParentWindow"), Window->GetParentWindow().IsValid());
+		Obj->SetBoolField(TEXT("hostsDockTabs"), MCPDialogWindows::HostsDockedTabs(Window));
+		Obj->SetBoolField(TEXT("isVisible"), Window->IsVisible());
+		Obj->SetBoolField(TEXT("gatesBridge"), GatingWindow.Get() == &Window.Get());
+		return Obj;
+	}
+
+	static TArray<TSharedPtr<FJsonValue>> DescribeOpenWindows(const TSharedPtr<SWindow>& GatingWindow)
+	{
+		TArray<TSharedPtr<FJsonValue>> Out;
+		for (const TSharedRef<SWindow>& Window : OpenWindows())
+		{
+			Out.Add(MakeShared<FJsonValueObject>(DescribeWindow(Window, GatingWindow)));
+		}
+		return Out;
+	}
+
+	static TSharedPtr<FJsonObject> DescribeButton(const FWindowContent& Content, int32 Index)
+	{
+		const FWindowButton& Button = Content.Buttons[Index];
+		TSharedPtr<FJsonObject> ButtonObj = MakeShared<FJsonObject>();
+		ButtonObj->SetNumberField(TEXT("index"), Index);
+		ButtonObj->SetStringField(TEXT("label"), Button.Label);
+		ButtonObj->SetStringField(TEXT("toolTip"), Button.ToolTip);
+		ButtonObj->SetBoolField(TEXT("enabled"), Button.bEnabled);
+		return ButtonObj;
+	}
+
+	static void AddWindowContent(const TSharedPtr<FJsonObject>& Obj, const FWindowContent& Content, int32 MaxTexts, int32 MaxTextChars, int32 MaxButtons)
+	{
+		bool bTextsTruncated = false;
+		TArray<TSharedPtr<FJsonValue>> TextsJson;
+		for (const FString& Text : Content.Texts)
+		{
+			if (TextsJson.Num() >= MaxTexts)
+			{
+				bTextsTruncated = true;
+				break;
+			}
+			if (Text.Len() > MaxTextChars)
+			{
+				bTextsTruncated = true;
+			}
+			TextsJson.Add(MakeShared<FJsonValueString>(Text.Left(MaxTextChars)));
+		}
+		Obj->SetArrayField(TEXT("texts"), TextsJson);
+		Obj->SetNumberField(TEXT("textCount"), Content.Texts.Num());
+		Obj->SetBoolField(TEXT("textsTruncated"), bTextsTruncated);
+
+		// Every button keeps its own index, labelled or not, because that index
+		// is what press_window_button takes.
+		TArray<TSharedPtr<FJsonValue>> ButtonsJson;
+		for (int32 Index = 0; Index < Content.Buttons.Num() && Index < MaxButtons; ++Index)
+		{
+			ButtonsJson.Add(MakeShared<FJsonValueObject>(DescribeButton(Content, Index)));
+		}
+		Obj->SetArrayField(TEXT("buttons"), ButtonsJson);
+		Obj->SetNumberField(TEXT("buttonCount"), Content.Buttons.Num());
+		Obj->SetBoolField(TEXT("buttonsTruncated"), Content.Buttons.Num() > MaxButtons);
+	}
+
+	static TArray<TSharedPtr<FJsonValue>> BriefWindowList()
+	{
+		TArray<TSharedPtr<FJsonValue>> Out;
+		for (const TSharedRef<SWindow>& Window : OpenWindows())
+		{
+			TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
+			Entry->SetNumberField(TEXT("windowId"), IdForWindow(Window));
+			Entry->SetStringField(TEXT("title"), Window->GetTitle().ToString());
+			Out.Add(MakeShared<FJsonValueObject>(Entry));
+		}
+		return Out;
+	}
+
+	/** A window id that names nothing open, which is what a closed window's id becomes. */
+	static TSharedPtr<FJsonValue> WindowGoneRefusal(int32 WindowId)
+	{
+		TSharedPtr<FJsonObject> Gone = MakeShared<FJsonObject>();
+		Gone->SetBoolField(TEXT("success"), false);
+		Gone->SetBoolField(TEXT("windowGone"), true);
+		Gone->SetBoolField(TEXT("alreadyClosed"), true);
+		Gone->SetNumberField(TEXT("windowId"), WindowId);
+		Gone->SetStringField(TEXT("error"), FString::Printf(
+			TEXT("Window %d is not open: it has closed, or this editor session never issued that id. Nothing was done. openWindows lists what is open now."),
+			WindowId));
+		Gone->SetArrayField(TEXT("openWindows"), BriefWindowList());
+		return MCPResult(Gone);
+	}
+
+	/**
+	 * The open window a call names, or null with the refusal to return. A
+	 * window Slate would not route input to is refused, so nothing is pressed
+	 * or closed behind an active modal.
+	 */
+	static TSharedPtr<SWindow> ResolveTargetWindow(bool bHasWindowId, int32 WindowId, const TCHAR* Method, TSharedPtr<FJsonValue>& OutRefusal)
+	{
+		if (!bHasWindowId)
+		{
+			OutRefusal = MCPError(FString::Printf(
+				TEXT("%s needs 'windowId'. editor(list_windows) and editor(list_dialogs) report one for every open window."),
+				Method));
+			return nullptr;
+		}
+
+		const TSharedPtr<SWindow> Window = FindOpenWindow(WindowId);
+		if (!Window.IsValid())
+		{
+			OutRefusal = WindowGoneRefusal(WindowId);
+			return nullptr;
+		}
+
+		if (!ReceivesInput(Window.ToSharedRef()))
+		{
+			const TSharedPtr<SWindow> ActiveModal = FSlateApplication::Get().GetActiveModalWindow();
+			const FString ModalTitle = ActiveModal.IsValid() ? ActiveModal->GetTitle().ToString() : FString();
+			TSharedPtr<FJsonObject> Blocked = MakeShared<FJsonObject>();
+			Blocked->SetBoolField(TEXT("success"), false);
+			Blocked->SetBoolField(TEXT("receivesInput"), false);
+			Blocked->SetNumberField(TEXT("windowId"), WindowId);
+			if (ActiveModal.IsValid())
+			{
+				Blocked->SetNumberField(TEXT("activeModalWindowId"), IdForWindow(ActiveModal.ToSharedRef()));
+				Blocked->SetStringField(TEXT("activeModalTitle"), ModalTitle);
+			}
+			Blocked->SetStringField(TEXT("error"), FString::Printf(
+				TEXT("Window %d does not receive input: the modal '%s' is up, and until it closes Slate routes input only to it and its child windows. Nothing was done. Answer or close that modal first."),
+				WindowId, *ModalTitle));
+			OutRefusal = MCPResult(Blocked);
+			return nullptr;
+		}
+
+		return Window;
+	}
+
+	/** A press that did not happen, with the buttons the caller can choose from. */
+	static TSharedPtr<FJsonValue> ButtonRefusal(int32 WindowId, const FString& WindowTitle, const FString& Error, const FWindowContent& Content, const TArray<int32>& Listed)
+	{
+		TArray<TSharedPtr<FJsonValue>> ButtonsJson;
+		for (const int32 Index : Listed)
+		{
+			ButtonsJson.Add(MakeShared<FJsonValueObject>(DescribeButton(Content, Index)));
+		}
+		TSharedPtr<FJsonObject> Refusal = MakeShared<FJsonObject>();
+		Refusal->SetBoolField(TEXT("success"), false);
+		Refusal->SetNumberField(TEXT("windowId"), WindowId);
+		Refusal->SetStringField(TEXT("windowTitle"), WindowTitle);
+		Refusal->SetStringField(TEXT("error"), Error);
+		Refusal->SetArrayField(TEXT("buttons"), ButtonsJson);
+		return MCPResult(Refusal);
 	}
 }
 
@@ -968,7 +1664,13 @@ TSharedPtr<FJsonValue> FDialogHandlers::ListDialogs(const TSharedPtr<FJsonObject
 	TArray<FModalButton> Buttons;
 	TArray<FModalItem> Items;
 	EMCPPromptKind Kind = EMCPPromptKind::NotAPrompt;
-	if (CollectActiveModal(Title, Message, Buttons, &Items, &Kind).IsValid())
+	const bool bHasDialog = CollectActiveModal(Title, Message, Buttons, &Items, &Kind).IsValid();
+
+	// Every open modal and floating window, as the ids the window actions take,
+	// read here too because this is the call a refused client can still make.
+	Result->SetArrayField(TEXT("windows"), MCPWindowControl::DescribeOpenWindows(FindGatingWindow()));
+
+	if (bHasDialog)
 	{
 		TSharedPtr<FJsonObject> DialogObj = MakeShared<FJsonObject>();
 		DialogObj->SetStringField(TEXT("title"), Title);
@@ -1061,7 +1763,7 @@ TSharedPtr<FJsonValue> FDialogHandlers::ListDialogs(const TSharedPtr<FJsonObject
 			const int32 Index = ResolveButtonForPolicy(*Policy, Buttons, Reason);
 			DialogObj->SetBoolField(TEXT("policyMatched"), true);
 			DialogObj->SetStringField(TEXT("policyPattern"), Policy->Pattern);
-			DialogObj->SetStringField(TEXT("policyResponse"), ResponseTypeToString(Policy->Response));
+			DialogObj->SetStringField(TEXT("policyResponse"), PolicyResponseString(*Policy));
 			DialogObj->SetStringField(TEXT("policySource"), TEXT("caller"));
 			if (Index != INDEX_NONE)
 			{
@@ -1081,6 +1783,11 @@ TSharedPtr<FJsonValue> FDialogHandlers::ListDialogs(const TSharedPtr<FJsonObject
 	Result->SetNumberField(TEXT("count"), DialogsArray.Num());
 
 	return MCPResult(Result);
+}
+
+bool FDialogHandlers::OpensAnIde(const FString& ButtonLabel, const FString& Message)
+{
+	return MCPDialogPolicy::OpensAnIde(ButtonLabel, Message);
 }
 
 TSharedPtr<FJsonValue> FDialogHandlers::RespondToDialog(const TSharedPtr<FJsonObject>& Params)
@@ -1132,6 +1839,14 @@ TSharedPtr<FJsonValue> FDialogHandlers::RespondToDialog(const TSharedPtr<FJsonOb
 	else if (ButtonIndex >= 0 && ButtonIndex < Buttons.Num())
 	{
 		TargetIndex = ButtonIndex;
+	}
+
+	// Nothing the bridge does may start an IDE on the user's desktop.
+	if (Buttons.IsValidIndex(TargetIndex) && OpensAnIde(Buttons[TargetIndex].Label, Message))
+	{
+		return MCPError(FString::Printf(
+			TEXT("Will not press '%s' on dialog '%s': it opens an IDE or source code editor. Press another of [%s], or dialogAction='close'."),
+			*Buttons[TargetIndex].Label, *Title, *JoinLabels(Buttons)));
 	}
 
 	auto Result = MCPSuccess();
@@ -1254,6 +1969,241 @@ TSharedPtr<FJsonValue> FDialogHandlers::RespondToDialog(const TSharedPtr<FJsonOb
 	return MCPResult(Result);
 }
 
+TSharedPtr<SWindow> FDialogHandlers::FindGatingWindow()
+{
+	FString Title;
+	FString Message;
+	TArray<FModalButton> Buttons;
+	EMCPPromptKind Kind = EMCPPromptKind::NotAPrompt;
+	const TSharedPtr<SWindow> Blocking = CollectActiveModal(Title, Message, Buttons, nullptr, &Kind);
+	// The rule the dialog gate applies: a modal, titled or with a labelled button.
+	const bool bDescribesAPrompt = !Title.IsEmpty()
+		|| Buttons.ContainsByPredicate([](const FModalButton& Button) { return !Button.Label.IsEmpty(); });
+	if (!Blocking.IsValid() || Kind != EMCPPromptKind::Modal || !bDescribesAPrompt)
+	{
+		return nullptr;
+	}
+	return Blocking;
+}
+
+TSharedPtr<FJsonValue> FDialogHandlers::ListWindows(const TSharedPtr<FJsonObject>& Params)
+{
+	using namespace MCPWindowControl;
+
+	int32 RequestedId = 0;
+	const bool bHasWindowId = TryGetNumberParam(Params, TEXT("windowId"), RequestedId);
+	const int32 MaxTexts = FMath::Clamp(OptionalInt(Params, TEXT("maxTexts"), 200), 1, 5000);
+	const int32 MaxTextChars = FMath::Clamp(OptionalInt(Params, TEXT("maxTextChars"), 2000), 16, 100000);
+	const int32 MaxButtons = FMath::Clamp(OptionalInt(Params, TEXT("maxButtons"), 200), 1, 5000);
+
+	if (!FSlateApplication::IsInitialized())
+	{
+		return MCPError(TEXT("Slate not initialized"));
+	}
+
+	TArray<TSharedRef<SWindow>> Windows = OpenWindows();
+	if (bHasWindowId)
+	{
+		const TSharedPtr<SWindow> Requested = FindOpenWindow(RequestedId);
+		if (!Requested.IsValid())
+		{
+			return WindowGoneRefusal(RequestedId);
+		}
+		Windows.Reset();
+		Windows.Add(Requested.ToSharedRef());
+	}
+
+	const TSharedPtr<SWindow> GatingWindow = FindGatingWindow();
+	TArray<TSharedPtr<FJsonValue>> WindowsJson;
+	for (const TSharedRef<SWindow>& Window : Windows)
+	{
+		const TSharedPtr<FJsonObject> Entry = DescribeWindow(Window, GatingWindow);
+		AddWindowContent(Entry, CollectWindowContent(Window), MaxTexts, MaxTextChars, MaxButtons);
+		WindowsJson.Add(MakeShared<FJsonValueObject>(Entry));
+	}
+
+	auto Result = MCPSuccess();
+	Result->SetArrayField(TEXT("windows"), WindowsJson);
+	Result->SetNumberField(TEXT("count"), WindowsJson.Num());
+	if (GatingWindow.IsValid())
+	{
+		Result->SetNumberField(TEXT("gatingWindowId"), IdForWindow(GatingWindow.ToSharedRef()));
+	}
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FDialogHandlers::PressWindowButton(const TSharedPtr<FJsonObject>& Params)
+{
+	using namespace MCPWindowControl;
+
+	int32 WindowIdParam = 0;
+	const bool bHasWindowId = TryGetNumberParam(Params, TEXT("windowId"), WindowIdParam);
+	const FString ButtonLabel = OptionalString(Params, TEXT("buttonLabel")).TrimStartAndEnd();
+	int32 RequestedIndex = INDEX_NONE;
+	const bool bHasIndex = TryGetNumberParam(Params, TEXT("buttonIndex"), RequestedIndex);
+
+	if (!FSlateApplication::IsInitialized())
+	{
+		return MCPError(TEXT("Slate not initialized"));
+	}
+
+	TSharedPtr<FJsonValue> Refusal;
+	const TSharedPtr<SWindow> Window = ResolveTargetWindow(bHasWindowId, WindowIdParam, TEXT("press_window_button"), Refusal);
+	if (!Window.IsValid())
+	{
+		return Refusal;
+	}
+
+	const int32 WindowId = IdForWindow(Window.ToSharedRef());
+	const FString WindowTitle = Window->GetTitle().ToString();
+	const FWindowContent Content = CollectWindowContent(Window.ToSharedRef());
+
+	TArray<int32> AllButtons;
+	for (int32 Index = 0; Index < Content.Buttons.Num(); ++Index)
+	{
+		AllButtons.Add(Index);
+	}
+
+	if (ButtonLabel.IsEmpty() == !bHasIndex)
+	{
+		return ButtonRefusal(WindowId, WindowTitle,
+			TEXT("Name the button with buttonLabel or with buttonIndex, exactly one of the two. buttons lists this window's buttons."),
+			Content, AllButtons);
+	}
+
+	int32 Target = INDEX_NONE;
+	if (bHasIndex)
+	{
+		if (!Content.Buttons.IsValidIndex(RequestedIndex))
+		{
+			return ButtonRefusal(WindowId, WindowTitle, FString::Printf(
+				TEXT("Window %d has %d button(s), so there is no button %d. Nothing was pressed."),
+				WindowId, Content.Buttons.Num(), RequestedIndex),
+				Content, AllButtons);
+		}
+		Target = RequestedIndex;
+	}
+	else
+	{
+		// Exact before substring, and never a pick between two: "Save" is a
+		// substring of "Don't Save", and a press cannot be taken back.
+		const FString Wanted = MCPDialogPolicy::Normalise(ButtonLabel);
+		TArray<int32> Exact;
+		TArray<int32> Partial;
+		for (int32 Index = 0; Index < Content.Buttons.Num(); ++Index)
+		{
+			const FString Offered = MCPDialogPolicy::Normalise(Content.Buttons[Index].Label);
+			if (Offered.IsEmpty())
+			{
+				continue;
+			}
+			if (Offered == Wanted)
+			{
+				Exact.Add(Index);
+			}
+			else if (Offered.Contains(Wanted))
+			{
+				Partial.Add(Index);
+			}
+		}
+		const TArray<int32>& Candidates = Exact.Num() > 0 ? Exact : Partial;
+		if (Candidates.Num() == 0)
+		{
+			return ButtonRefusal(WindowId, WindowTitle, FString::Printf(
+				TEXT("No button of window %d '%s' is labelled '%s'. Nothing was pressed. An icon-only button has no label: press it by buttonIndex."),
+				WindowId, *WindowTitle, *ButtonLabel),
+				Content, AllButtons);
+		}
+		if (Candidates.Num() > 1)
+		{
+			return ButtonRefusal(WindowId, WindowTitle, FString::Printf(
+				TEXT("'%s' matches %d buttons of window %d. Nothing was pressed. Pass the buttonIndex of the one to press."),
+				*ButtonLabel, Candidates.Num(), WindowId),
+				Content, Candidates);
+		}
+		Target = Candidates[0];
+	}
+
+	const FWindowButton& Chosen = Content.Buttons[Target];
+	if (!Chosen.bEnabled)
+	{
+		return ButtonRefusal(WindowId, WindowTitle, FString::Printf(
+			TEXT("Button %d ('%s') of window %d is disabled, so it was not pressed. A person could not press it either."),
+			Target, *Chosen.Label, WindowId),
+			Content, { Target });
+	}
+
+	const FString ClickedLabel = Chosen.Label;
+	const TSharedPtr<SButton> ClickedButton = Chosen.Button;
+	UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Window %d '%s': pressing button %d '%s' as requested."),
+		WindowId, *WindowTitle, Target, *ClickedLabel);
+
+	// SimulateClick, for the reason respond_to_dialog gives: synthetic mouse
+	// events miss the capture bookkeeping SButton decides a click with.
+	ClickedButton->SimulateClick();
+
+	auto Result = MCPSuccess();
+	Result->SetNumberField(TEXT("windowId"), WindowId);
+	Result->SetStringField(TEXT("windowTitle"), WindowTitle);
+	Result->SetStringField(TEXT("clickedButton"), ClickedLabel);
+	Result->SetNumberField(TEXT("buttonIndex"), Target);
+	// A retry of a press that landed finds the window gone (windowGone) or presses again.
+	Result->SetBoolField(TEXT("alreadyClosed"), false);
+	MCPSetNoRollback(Result, FString::Printf(
+		TEXT("Pressed button %d '%s' of window %d '%s'. The editor code behind that button has already run and this call captured none of what it did, so there is nothing to restore."),
+		Target, *ClickedLabel, WindowId, *WindowTitle));
+	return MCPResult(Result);
+}
+
+TSharedPtr<FJsonValue> FDialogHandlers::CloseWindowById(const TSharedPtr<FJsonObject>& Params)
+{
+	using namespace MCPWindowControl;
+
+	int32 WindowIdParam = 0;
+	const bool bHasWindowId = TryGetNumberParam(Params, TEXT("windowId"), WindowIdParam);
+
+	if (!FSlateApplication::IsInitialized())
+	{
+		return MCPError(TEXT("Slate not initialized"));
+	}
+
+	TSharedPtr<FJsonValue> Refusal;
+	const TSharedPtr<SWindow> Window = ResolveTargetWindow(bHasWindowId, WindowIdParam, TEXT("close_window"), Refusal);
+	if (!Window.IsValid())
+	{
+		return Refusal;
+	}
+
+	const int32 WindowId = IdForWindow(Window.ToSharedRef());
+	const FString WindowTitle = Window->GetTitle().ToString();
+	const bool bWasModal = Window->IsModalWindow();
+	const bool bHostedDockTabs = MCPDialogWindows::HostsDockedTabs(Window.ToSharedRef());
+
+	UE_LOG(LogMCPBridge, Log, TEXT("[UE-MCP] Window %d '%s': close requested."), WindowId, *WindowTitle);
+
+	// What the window's own close box does: a floating dock area asks each of
+	// its tabs CanCloseTab first, and a modal ends its loop without an answer.
+	Window->RequestDestroyWindow();
+
+	auto Result = MCPSuccess();
+	Result->SetNumberField(TEXT("windowId"), WindowId);
+	Result->SetStringField(TEXT("windowTitle"), WindowTitle);
+	Result->SetBoolField(TEXT("closeRequested"), true);
+	Result->SetBoolField(TEXT("alreadyClosed"), false);
+	Result->SetBoolField(TEXT("wasModal"), bWasModal);
+	Result->SetBoolField(TEXT("hostsDockTabs"), bHostedDockTabs);
+	Result->SetStringField(TEXT("note"),
+		TEXT("Destruction is queued for the next Slate tick, and a floating dock area stays open when one of its tabs refuses to close. Read editor(list_windows) again to confirm the window is gone."));
+	MCPSetNoRollback(Result, bWasModal
+		? FString::Printf(
+			TEXT("Asked the modal window %d '%s' to close without pressing any of its buttons. The editor resumes on its unanswered-prompt path, and no action re-raises a destroyed modal."),
+			WindowId, *WindowTitle)
+		: FString::Printf(
+			TEXT("Asked window %d '%s' to close. No action reopens a window; reopen it from the editor's own menus."),
+			WindowId, *WindowTitle));
+	return MCPResult(Result);
+}
+
 EAppReturnType::Type FDialogHandlers::ParseResponseType(const FString& ResponseStr, bool& bOutValid)
 {
 	bOutValid = true;
@@ -1289,4 +2239,9 @@ FString FDialogHandlers::ResponseTypeToString(EAppReturnType::Type Response)
 	case EAppReturnType::NoAll:    return TEXT("noall");
 	default:                       return TEXT("unknown");
 	}
+}
+
+FString FDialogHandlers::PolicyResponseString(const FDialogPolicy& Policy)
+{
+	return Policy.bHasResponse ? ResponseTypeToString(Policy.Response) : FString();
 }

@@ -15,8 +15,8 @@ import { bp } from "../../surface/category-tool.js";
 
 const S_epic_capture_asset_image = {"properties":{"assetPath":{"type":"string"}},"required":["assetPath"]} as const;
 const S_epic_capture_editor_image = {"properties":{}} as const;
-const S_epic_capture_viewport = {"properties":{"captureTransform":{"type":"object"},"annotations":{"type":"object"},"bShowUI":{"type":"boolean"}}} as const;
-const S_epic_focus_on_actors = {"properties":{"actors":{"type":"array"}},"required":["actors"]} as const;
+const S_epic_capture_viewport = {"properties":{"captureTransform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"annotations":{"type":"object","properties":{"gridSpacing":{"type":"number"},"gridExtent":{"type":"number"},"gridHeight":{"type":"number"},"maxLabelDistance":{"type":"number"},"classFilter":{"type":"object","properties":{"refPath":{}}},"maxLabels":{"type":"integer"}}},"bShowUI":{"type":"boolean"}}} as const;
+const S_epic_focus_on_actors = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["actors"]} as const;
 const S_epic_get_camera_transform = {"properties":{}} as const;
 const S_epic_get_content_browser_path = {"properties":{}} as const;
 const S_epic_get_log_categories = {"properties":{"filter":{"type":"string"}},"required":["filter"]} as const;
@@ -28,16 +28,16 @@ const S_epic_get_verbosity = {"properties":{"category":{"type":"string"}}} as co
 const S_epic_get_visible_actors = {"properties":{}} as const;
 const S_epic_is_pierunning = {"properties":{}} as const;
 const S_epic_open_editor_for_asset = {"properties":{"assetPath":{"type":"string"}},"required":["assetPath"]} as const;
-const S_epic_screen_coords_to_world = {"properties":{"coords":{"type":"object"},"traceDistance":{"type":"number"}},"required":["coords"]} as const;
+const S_epic_screen_coords_to_world = {"properties":{"coords":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}}},"traceDistance":{"type":"number"}},"required":["coords"]} as const;
 const S_epic_search_cvars = {"properties":{"name":{"type":"string"}},"required":["name"]} as const;
-const S_epic_select_actors = {"properties":{"actors":{"type":"array"}},"required":["actors"]} as const;
-const S_epic_select_assets = {"properties":{"assetPaths":{"type":"array"}},"required":["assetPaths"]} as const;
-const S_epic_set_camera_transform = {"properties":{"transform":{"type":"object"}},"required":["transform"]} as const;
+const S_epic_select_actors = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["actors"]} as const;
+const S_epic_select_assets = {"properties":{"assetPaths":{"type":"array","items":{"type":"string"}}},"required":["assetPaths"]} as const;
+const S_epic_set_camera_transform = {"properties":{"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["transform"]} as const;
 const S_epic_set_content_browser_path = {"properties":{"path":{"type":"string"}},"required":["path"]} as const;
 const S_epic_set_verbosity = {"properties":{"category":{"type":"string"},"verbosity":{"type":"string"}},"required":["verbosity"]} as const;
-const S_epic_start_pie = {"properties":{"options":{"type":"object"}},"required":["options"]} as const;
+const S_epic_start_pie = {"properties":{"options":{"type":"object","properties":{"bSimulate":{"type":"boolean"},"playMode":{"type":"string","enum":["PlayMode_InViewPort","PlayMode_InEditorFloating","PlayMode_InMobilePreview","PlayMode_InTargetedMobilePreview","PlayMode_InVulkanPreview","PlayMode_InNewProcess","PlayMode_InVR","PlayMode_Simulate","PlayMode_QuickLaunch","PlayMode_Count"]},"startTransform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"warmupSeconds":{"type":"number"}}}},"required":["options"]} as const;
 const S_epic_stop_pie = {"properties":{}} as const;
-const S_epic_world_pos_to_screen_coords = {"properties":{"position":{"type":"object"}},"required":["position"]} as const;
+const S_epic_world_pos_to_screen_coords = {"properties":{"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}},"required":["position"]} as const;
 
 /** 25 wrapped engine tools routed to the `editor` category. */
 export const actions: Record<string, ActionSpec> = {
@@ -171,21 +171,21 @@ export const actions: Record<string, ActionSpec> = {
 /** The parameters those actions accept, declared so the MCP layer stops stripping them. */
 export const schema: Record<string, z.ZodType> = {
   actors: z.array(z.unknown()).optional().describe("The actors to focus the level camera on."),
-  annotations: z.record(z.unknown()).optional().describe("Optional annotation overlay configuration. Only use this when you need the information in order to perform spatial actions."),
+  annotations: z.record(z.string(), z.unknown()).optional().describe("Optional annotation overlay configuration. Only use this when you need the information in order to perform spatial actions."),
   assetPath: z.string().optional().describe("The path to the asset, e.g. '/Game/Meshes/SM_Cube'."),
   assetPaths: z.array(z.unknown()).optional().describe("The package paths of the assets to select."),
   bShowUI: z.boolean().optional().describe("If false (default), editor UI overlays such as transform gizmos and selection outlines are hidden in the captured image. Set true to capture exactly what's on…"),
-  captureTransform: z.record(z.unknown()).optional().describe("Optional pose to capture from. If unset, uses the viewport's current camera."),
+  captureTransform: z.record(z.string(), z.unknown()).optional().describe("Optional pose to capture from. If unset, uses the viewport's current camera."),
   category: z.string().optional().describe("If non-empty, only returns entries from this log category (e.g. \"LogTemp\")."),
-  coords: z.record(z.unknown()).optional().describe("The normalized screen-space coordinates to trace from."),
+  coords: z.record(z.string(), z.unknown()).optional().describe("The normalized screen-space coordinates to trace from."),
   filter: z.string().optional().describe("If non-empty, only returns categories whose name contains this substring."),
   maxEntries: z.number().optional().describe("Maximum number of entries to return, taken from the end of the log. Pass 0 for no limit. Defaults to 1000."),
   name: z.string().optional().describe("The partial or full name to search for."),
-  options: z.record(z.unknown()).optional().describe("Session configuration: PIE vs Simulate, play mode, optional spawn transform override, warmup duration. See FPIESessionOptions."),
+  options: z.record(z.string(), z.unknown()).optional().describe("Session configuration: PIE vs Simulate, play mode, optional spawn transform override, warmup duration. See FPIESessionOptions."),
   path: z.string().optional().describe("The internal path to navigate to, e.g. '/Game/Meshes'."),
   pattern: z.string().optional().describe("If non-empty, only returns entries whose text matches this regular expression."),
-  position: z.record(z.unknown()).optional().describe("The world space position to convert."),
+  position: z.record(z.string(), z.unknown()).optional().describe("The world space position to convert."),
   traceDistance: z.number().optional().describe("The maximum distance to trace within the scene."),
-  transform: z.record(z.unknown()).optional().describe("The transform to apply to the viewport camera."),
+  transform: z.record(z.string(), z.unknown()).optional().describe("The transform to apply to the viewport camera."),
   verbosity: z.string().optional().describe("The verbosity level: one of \"NoLogging\", \"Fatal\", \"Error\", \"Warning\", \"Display\", \"Log\", \"Verbose\", or \"VeryVerbose\"."),
 };

@@ -31,8 +31,12 @@ import { chooserTool } from "./tools/chooser.js";
 import { pluginsTool } from "./tools/plugins.js";
 import { epicTool } from "./tools/epic.js";
 import { fabTool } from "./tools/fab.js";
+import { datasmithTool } from "./tools/datasmith.js";
+import { metahumanTool } from "./tools/metahuman.js";
 import { dataflowTool } from "./tools/dataflow.js";
 import { conversationTool } from "./tools/conversation.js";
+import { sourceControlTool } from "./tools/source_control.js";
+import { pieTool } from "./tools/pie.js";
 
 export const ALL_TOOLS: ToolDef[] = [
   projectTool,
@@ -48,6 +52,7 @@ export const ALL_TOOLS: ToolDef[] = [
   audioTool,
   widgetTool,
   editorTool,
+  pieTool,
   reflectionTool,
   gameplayTool,
   gasTool,
@@ -59,8 +64,11 @@ export const ALL_TOOLS: ToolDef[] = [
   pluginsTool,
   epicTool,
   fabTool,
+  datasmithTool,
+  metahumanTool,
   dataflowTool,
   conversationTool,
+  sourceControlTool,
 ];
 
 /** Flatten to (toolName, actionName, bridgeMethod) triples for every action

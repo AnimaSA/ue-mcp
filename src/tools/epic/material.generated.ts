@@ -16,7 +16,7 @@ import { bp } from "../../surface/category-tool.js";
 const S_epic_add_expression = {"properties":{"material_or_function":{"type":"object","properties":{"refPath":{}}},"expression_class":{"type":"object","properties":{"refPath":{}}},"x":{"type":"integer"},"y":{"type":"integer"}},"required":["material_or_function","expression_class"]} as const;
 const S_epic_clear_parameters = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}}},"required":["instance"]} as const;
 const S_epic_connect_expressions = {"properties":{"from_expression":{"type":"object","properties":{"refPath":{}}},"from_output_name":{"type":"string"},"to_expression":{"type":"object","properties":{"refPath":{}}},"to_input_name":{"type":"string"}},"required":["from_expression","from_output_name","to_expression","to_input_name"]} as const;
-const S_epic_connect_to_output = {"properties":{"expression":{"type":"object","properties":{"refPath":{}}},"output_name":{"type":"string"},"material_property":{"type":"string"}},"required":["expression","output_name","material_property"]} as const;
+const S_epic_connect_to_output = {"properties":{"expression":{"type":"object","properties":{"refPath":{}}},"output_name":{"type":"string"},"material_property":{"type":"string","enum":["MP_EmissiveColor","MP_Opacity","MP_OpacityMask","MP_DiffuseColor","MP_SpecularColor","MP_BaseColor","MP_Metallic","MP_Specular","MP_Roughness","MP_Anisotropy","MP_Normal","MP_Tangent","MP_WorldPositionOffset","MP_WorldDisplacement_DEPRECATED","MP_TessellationMultiplier_DEPRECATED","MP_SubsurfaceColor","MP_CustomData0","MP_CustomData1","MP_AmbientOcclusion","MP_Refraction","MP_CustomizedUVs0","MP_CustomizedUVs1","MP_CustomizedUVs2","MP_CustomizedUVs3","MP_CustomizedUVs4","MP_CustomizedUVs5","MP_CustomizedUVs6","MP_CustomizedUVs7","MP_PixelDepthOffset","MP_ShadingModel","MP_FrontMaterial","MP_SurfaceThickness","MP_Displacement","MP_MaterialAttributes","MP_CustomOutput","MP_LastCustomizedUVs","MP_NumCustomizedUVs"]}},"required":["expression","output_name","material_property"]} as const;
 const S_epic_create = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"parent":{"type":"object","properties":{"refPath":{}}}},"required":["folder_path","asset_name","parent"]} as const;
 const S_epic_create_function = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"}},"required":["folder_path","asset_name"]} as const;
 const S_epic_create_material = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"}},"required":["folder_path","asset_name"]} as const;
@@ -25,12 +25,12 @@ const S_epic_delete_expression = {"properties":{"material_or_function":{"type":"
 const S_epic_delete_parameter_group = {"properties":{"material_or_function":{"type":"object","properties":{"refPath":{}}},"group_name":{"type":"string"}},"required":["material_or_function","group_name"]} as const;
 const S_epic_delete_unused_expressions = {"properties":{"material":{"type":"object","properties":{"refPath":{}}}},"required":["material"]} as const;
 const S_epic_disconnect_expressions = {"properties":{"to_expression":{"type":"object","properties":{"refPath":{}}},"to_input_name":{"type":"string"}},"required":["to_expression","to_input_name"]} as const;
-const S_epic_disconnect_from_output = {"properties":{"material":{"type":"object","properties":{"refPath":{}}},"material_property":{"type":"string"}},"required":["material","material_property"]} as const;
+const S_epic_disconnect_from_output = {"properties":{"material":{"type":"object","properties":{"refPath":{}}},"material_property":{"type":"string","enum":["MP_EmissiveColor","MP_Opacity","MP_OpacityMask","MP_DiffuseColor","MP_SpecularColor","MP_BaseColor","MP_Metallic","MP_Specular","MP_Roughness","MP_Anisotropy","MP_Normal","MP_Tangent","MP_WorldPositionOffset","MP_WorldDisplacement_DEPRECATED","MP_TessellationMultiplier_DEPRECATED","MP_SubsurfaceColor","MP_CustomData0","MP_CustomData1","MP_AmbientOcclusion","MP_Refraction","MP_CustomizedUVs0","MP_CustomizedUVs1","MP_CustomizedUVs2","MP_CustomizedUVs3","MP_CustomizedUVs4","MP_CustomizedUVs5","MP_CustomizedUVs6","MP_CustomizedUVs7","MP_PixelDepthOffset","MP_ShadingModel","MP_FrontMaterial","MP_SurfaceThickness","MP_Displacement","MP_MaterialAttributes","MP_CustomOutput","MP_LastCustomizedUVs","MP_NumCustomizedUVs"]}},"required":["material","material_property"]} as const;
 const S_epic_get_expression_input_names = {"properties":{"expression":{"type":"object","properties":{"refPath":{}}}},"required":["expression"]} as const;
 const S_epic_get_expression_inputs = {"properties":{"material_or_function":{"type":"object","properties":{"refPath":{}}},"expression":{"type":"object","properties":{"refPath":{}}}},"required":["material_or_function","expression"]} as const;
 const S_epic_get_expression_output_names = {"properties":{"expression":{"type":"object","properties":{"refPath":{}}}},"required":["expression"]} as const;
 const S_epic_get_expressions = {"properties":{"material_or_function":{"type":"object","properties":{"refPath":{}}}},"required":["material_or_function"]} as const;
-const S_epic_get_property_input = {"properties":{"material":{"type":"object","properties":{"refPath":{}}},"material_property":{"type":"string"}},"required":["material","material_property"]} as const;
+const S_epic_get_property_input = {"properties":{"material":{"type":"object","properties":{"refPath":{}}},"material_property":{"type":"string","enum":["MP_EmissiveColor","MP_Opacity","MP_OpacityMask","MP_DiffuseColor","MP_SpecularColor","MP_BaseColor","MP_Metallic","MP_Specular","MP_Roughness","MP_Anisotropy","MP_Normal","MP_Tangent","MP_WorldPositionOffset","MP_WorldDisplacement_DEPRECATED","MP_TessellationMultiplier_DEPRECATED","MP_SubsurfaceColor","MP_CustomData0","MP_CustomData1","MP_AmbientOcclusion","MP_Refraction","MP_CustomizedUVs0","MP_CustomizedUVs1","MP_CustomizedUVs2","MP_CustomizedUVs3","MP_CustomizedUVs4","MP_CustomizedUVs5","MP_CustomizedUVs6","MP_CustomizedUVs7","MP_PixelDepthOffset","MP_ShadingModel","MP_FrontMaterial","MP_SurfaceThickness","MP_Displacement","MP_MaterialAttributes","MP_CustomOutput","MP_LastCustomizedUVs","MP_NumCustomizedUVs"]}},"required":["material","material_property"]} as const;
 const S_epic_get_referencing_materials = {"properties":{"material_function":{"type":"object","properties":{"refPath":{}}}},"required":["material_function"]} as const;
 const S_epic_get_scalar_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["instance","name"]} as const;
 const S_epic_get_static_switch_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["instance","name"]} as const;
@@ -47,7 +47,7 @@ const S_epic_set_parent = {"properties":{"instance":{"type":"object","properties
 const S_epic_set_scalar_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"value":{"type":"number"}},"required":["instance","name","value"]} as const;
 const S_epic_set_static_switch_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"value":{"type":"boolean"}},"required":["instance","name","value"]} as const;
 const S_epic_set_texture_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"value":{"type":"object","properties":{"refPath":{}}}},"required":["instance","name","value"]} as const;
-const S_epic_set_vector_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"value":{"type":"object"}},"required":["instance","name","value"]} as const;
+const S_epic_set_vector_parameter = {"properties":{"instance":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"value":{"type":"object","properties":{"r":{"type":"number"},"g":{"type":"number"},"b":{"type":"number"},"a":{"type":"number"}}}},"required":["instance","name","value"]} as const;
 
 /** 35 wrapped engine tools routed to the `material` category. */
 export const actions: Record<string, ActionSpec> = {
@@ -231,25 +231,25 @@ export const actions: Record<string, ActionSpec> = {
 /** The parameters those actions accept, declared so the MCP layer stops stripping them. */
 export const schema: Record<string, z.ZodType> = {
   asset_name: z.string().optional(),
-  expression: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  expression_class: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  expression: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  expression_class: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   folder_path: z.string().optional(),
-  from_expression: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  from_expression: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   from_output_name: z.string().optional(),
   group_name: z.string().optional(),
-  instance: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  material: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  material_function: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  material_or_function: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  instance: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  material: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  material_function: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  material_or_function: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   material_property: z.string().optional(),
   name: z.string().optional(),
   new_name: z.string().optional(),
   old_name: z.string().optional(),
   output_name: z.string().optional(),
   override: z.boolean().optional(),
-  parent: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  parent: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   search: z.string().optional(),
-  to_expression: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  to_expression: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   to_input_name: z.string().optional(),
   value: z.unknown().optional().describe("Represents a reference to a UObject or UClass."),
   x: z.number().optional(),

@@ -13,16 +13,16 @@ import { z } from "zod";
 import type { ActionSpec } from "../../core/types.js";
 import { bp } from "../../surface/category-tool.js";
 
-const S_epic_add_actors = {"properties":{"actors":{"type":"array"}},"required":["actors"]} as const;
-const S_epic_add_actors_by_name = {"properties":{"actor_names":{"type":"array"}},"required":["actor_names"]} as const;
-const S_epic_add_actors_to_binding = {"properties":{"actors":{"type":"array"},"binding":{"type":"object"}},"required":["actors","binding"]} as const;
+const S_epic_add_actors = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["actors"]} as const;
+const S_epic_add_actors_by_name = {"properties":{"actor_names":{"type":"array","items":{"type":"string"}}},"required":["actor_names"]} as const;
+const S_epic_add_actors_to_binding = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["actors","binding"]} as const;
 const S_epic_add_backward_solve_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["control_rig"]} as const;
-const S_epic_add_binding_to_folder = {"properties":{"folder":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"}},"required":["folder","binding"]} as const;
-const S_epic_add_bone = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object"},"transform":{"type":"object"}},"required":["control_rig","name"]} as const;
-const S_epic_add_control = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object"},"settings":{"type":"object"}},"required":["control_rig","name"]} as const;
-const S_epic_add_element = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"element_type":{"type":"string"},"parent":{"type":"object"},"transform":{"type":"object"}},"required":["control_rig","name","element_type"]} as const;
-const S_epic_add_event_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string"},"name":{"type":"string"}},"required":["control_rig","event_type"]} as const;
-const S_epic_add_event_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string"},"position":{"type":"object"}},"required":["control_rig","graph","event_type"]} as const;
+const S_epic_add_binding_to_folder = {"properties":{"folder":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["folder","binding"]} as const;
+const S_epic_add_bone = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["control_rig","name"]} as const;
+const S_epic_add_control = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"settings":{"type":"object","properties":{"animationType":{"type":"string","enum":["AnimationControl","AnimationChannel","ProxyControl","VisualCue"]},"controlType":{"type":"string","enum":["Bool","Float","Integer","Vector2D","Position","Scale","Rotator","Transform","TransformNoScale","EulerTransform","ScaleFloat"]},"displayName":{"type":"string"},"primaryAxis":{"type":"string","enum":["X","Y","Z"]},"bIsCurve":{"type":"boolean"},"limitEnabled":{"type":"array","items":{"type":"object","properties":{"bMinimum":{"type":"boolean"},"bMaximum":{"type":"boolean"}}}},"bDrawLimits":{"type":"boolean"},"minimumValue":{"type":"object","properties":{"floatStorage":{"type":"object","properties":{"float00":{"type":"number"},"float01":{"type":"number"},"float02":{"type":"number"},"float03":{"type":"number"},"float10":{"type":"number"},"float11":{"type":"number"},"float12":{"type":"number"},"float13":{"type":"number"},"float20":{"type":"number"},"float21":{"type":"number"},"float22":{"type":"number"},"float23":{"type":"number"},"float30":{"type":"number"},"float31":{"type":"number"},"float32":{"type":"number"},"float33":{"type":"number"},"float00_2":{"type":"number"},"float01_2":{"type":"number"},"float02_2":{"type":"number"},"float03_2":{"type":"number"},"float10_2":{"type":"number"},"float11_2":{"type":"number"},"float12_2":{"type":"number"},"float13_2":{"type":"number"},"float20_2":{"type":"number"},"float21_2":{"type":"number"},"float22_2":{"type":"number"},"float23_2":{"type":"number"},"float30_2":{"type":"number"},"float31_2":{"type":"number"},"float32_2":{"type":"number"},"float33_2":{"type":"number"},"bValid":{"type":"boolean"}}}}},"maximumValue":{"type":"object","properties":{"floatStorage":{"type":"object","properties":{"float00":{"type":"number"},"float01":{"type":"number"},"float02":{"type":"number"},"float03":{"type":"number"},"float10":{"type":"number"},"float11":{"type":"number"},"float12":{"type":"number"},"float13":{"type":"number"},"float20":{"type":"number"},"float21":{"type":"number"},"float22":{"type":"number"},"float23":{"type":"number"},"float30":{"type":"number"},"float31":{"type":"number"},"float32":{"type":"number"},"float33":{"type":"number"},"float00_2":{"type":"number"},"float01_2":{"type":"number"},"float02_2":{"type":"number"},"float03_2":{"type":"number"},"float10_2":{"type":"number"},"float11_2":{"type":"number"},"float12_2":{"type":"number"},"float13_2":{"type":"number"},"float20_2":{"type":"number"},"float21_2":{"type":"number"},"float22_2":{"type":"number"},"float23_2":{"type":"number"},"float30_2":{"type":"number"},"float31_2":{"type":"number"},"float32_2":{"type":"number"},"float33_2":{"type":"number"},"bValid":{"type":"boolean"}}}}},"bShapeVisible":{"type":"boolean"},"shapeVisibility":{"type":"string","enum":["UserDefined","BasedOnSelection"]},"shapeName":{"type":"string"},"shapeColor":{"type":"object","properties":{"r":{"type":"number"},"g":{"type":"number"},"b":{"type":"number"},"a":{"type":"number"}}},"bIsTransientControl":{"type":"boolean"},"controlEnum":{"type":"object","properties":{"refPath":{}}},"customization":{"type":"object","properties":{"availableSpaces":{"type":"array","items":{"type":"object","properties":{"key":{"type":"object"},"label":{"type":"string"}}}},"removedSpaces":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}}}}},"drivenControls":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}}},"bGroupWithParentControl":{"type":"boolean"},"bRestrictSpaceSwitching":{"type":"boolean"},"filteredChannels":{"type":"array","items":{"type":"string","enum":["TranslationX","TranslationY","TranslationZ","Pitch","Yaw","Roll","ScaleX","ScaleY","ScaleZ"]}},"preferredRotationOrder":{"type":"string","enum":["XYZ","XZY","YXZ","YZX","ZXY","ZYX"]},"bUsePreferredRotationOrder":{"type":"boolean"},"shapeTransform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}}}},"required":["control_rig","name"]} as const;
+const S_epic_add_element = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"element_type":{"type":"string"},"parent":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["control_rig","name","element_type"]} as const;
+const S_epic_add_event_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string","enum":["FORWARD_SOLVE","BACKWARD_SOLVE","INTERACTION"]},"name":{"type":"string"}},"required":["control_rig","event_type"]} as const;
+const S_epic_add_event_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string","enum":["FORWARD_SOLVE","BACKWARD_SOLVE","INTERACTION"]},"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}}}},"required":["control_rig","graph","event_type"]} as const;
 const S_epic_add_event_repeater_section = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
 const S_epic_add_event_trigger_section = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
 const S_epic_add_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["control_rig","name"]} as const;
@@ -33,24 +33,24 @@ const S_epic_add_key_integer = {"properties":{"section":{"type":"object","proper
 const S_epic_add_key_string = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"frame":{"type":"integer"},"value":{"type":"string"}},"required":["section","channel_name","frame","value"]} as const;
 const S_epic_add_layer_from_selection = {"properties":{}} as const;
 const S_epic_add_marked_frame = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"frame":{"type":"integer"}},"required":["sequence","frame"]} as const;
-const S_epic_add_null = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object"},"transform":{"type":"object"}},"required":["control_rig","name"]} as const;
+const S_epic_add_null = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"parent":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["control_rig","name"]} as const;
 const S_epic_add_root_folder = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["sequence","name"]} as const;
 const S_epic_add_section = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
 const S_epic_add_socket = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"socket_name":{"type":"string"},"bone_name":{"type":"string"}},"required":["mesh","socket_name","bone_name"]} as const;
 const S_epic_add_spawnable_from_class = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"actor_class_path":{"type":"string"}},"required":["sequence","actor_class_path"]} as const;
 const S_epic_add_spawnable_from_instance = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"obj":{"type":"object","properties":{"refPath":{}}}},"required":["sequence","obj"]} as const;
-const S_epic_add_track_to_binding = {"properties":{"binding":{"type":"object"},"track_type":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track_type"]} as const;
+const S_epic_add_track_to_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"track_type":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track_type"]} as const;
 const S_epic_add_track_to_folder = {"properties":{"folder":{"type":"object","properties":{"refPath":{}}},"track":{"type":"object","properties":{"refPath":{}}}},"required":["folder","track"]} as const;
 const S_epic_add_track_to_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"track_type":{"type":"object","properties":{"refPath":{}}}},"required":["sequence","track_type"]} as const;
 const S_epic_add_variable = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"type_path":{"type":"string"},"is_public":{"type":"boolean"},"is_read_only":{"type":"boolean"},"default_value":{"type":"string"}},"required":["control_rig","name","type_path","default_value"]} as const;
-const S_epic_add_variable_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"variable_name":{"type":"string"},"is_getter":{"type":"boolean"},"position":{"type":"object"}},"required":["control_rig","graph","variable_name"]} as const;
+const S_epic_add_variable_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"variable_name":{"type":"string"},"is_getter":{"type":"boolean"},"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}}}},"required":["control_rig","graph","variable_name"]} as const;
 const S_epic_assign_physics_asset = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"physics_asset":{"type":"object","properties":{"refPath":{}}}},"required":["mesh","physics_asset"]} as const;
 const S_epic_bake_channel_keys = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"}},"required":["section","channel_name","start_frame","end_frame"]} as const;
-const S_epic_bake_space = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_names":{"type":"array"},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"},"reduce_keys":{"type":"boolean"},"tolerance":{"type":"number"}},"required":["sequence","control_rig_asset_path","control_names","start_frame","end_frame"]} as const;
-const S_epic_bake_to_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"},"control_rig_asset_path":{"type":"string"},"reduce_keys":{"type":"boolean"},"tolerance":{"type":"number"},"reset_controls":{"type":"boolean"}},"required":["sequence","binding","control_rig_asset_path"]} as const;
-const S_epic_bake_transform = {"properties":{"bindings":{"type":"array"}},"required":["bindings"]} as const;
+const S_epic_bake_space = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_names":{"type":"array","items":{"type":"string"}},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"},"reduce_keys":{"type":"boolean"},"tolerance":{"type":"number"}},"required":["sequence","control_rig_asset_path","control_names","start_frame","end_frame"]} as const;
+const S_epic_bake_to_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"control_rig_asset_path":{"type":"string"},"reduce_keys":{"type":"boolean"},"tolerance":{"type":"number"},"reset_controls":{"type":"boolean"}},"required":["sequence","binding","control_rig_asset_path"]} as const;
+const S_epic_bake_transform = {"properties":{"bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}}},"required":["bindings"]} as const;
 const S_epic_blend_values_on_selected = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"operation":{"type":"string"},"blend_value":{"type":"number"}},"required":["sequence","operation","blend_value"]} as const;
-const S_epic_change_actor_template_class = {"properties":{"binding":{"type":"object"},"actor_class":{"type":"string"}},"required":["binding","actor_class"]} as const;
+const S_epic_change_actor_template_class = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"actor_class":{"type":"string"}},"required":["binding","actor_class"]} as const;
 const S_epic_change_variable_type = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"},"new_type":{"type":"string"}},"required":["control_rig","name","new_type"]} as const;
 const S_epic_clear_section_condition = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
 const S_epic_clear_selection = {"properties":{}} as const;
@@ -60,19 +60,19 @@ const S_epic_close_curve_editor = {"properties":{}} as const;
 const S_epic_close_sequence = {"properties":{}} as const;
 const S_epic_collapse_anim_layers = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"reduce_keys":{"type":"boolean"},"tolerance":{"type":"number"}},"required":["sequence","control_rig_asset_path"]} as const;
 const S_epic_connect_pins = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"source_pin":{"type":"object","properties":{"refPath":{}}},"target_pin":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","graph","source_pin","target_pin"]} as const;
-const S_epic_convert_to_custom_binding = {"properties":{"binding":{"type":"object"},"binding_type_class":{"type":"string"}},"required":["binding","binding_type_class"]} as const;
-const S_epic_convert_to_possessable = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_convert_to_spawnable = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_copy_bindings = {"properties":{"bindings":{"type":"array"}},"required":["bindings"]} as const;
-const S_epic_copy_folders = {"properties":{"folders":{"type":"array"}},"required":["folders"]} as const;
-const S_epic_copy_sections = {"properties":{"sections":{"type":"array"}},"required":["sections"]} as const;
-const S_epic_copy_tracks = {"properties":{"tracks":{"type":"array"}},"required":["tracks"]} as const;
+const S_epic_convert_to_custom_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"binding_type_class":{"type":"string"}},"required":["binding","binding_type_class"]} as const;
+const S_epic_convert_to_possessable = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_convert_to_spawnable = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_copy_bindings = {"properties":{"bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}}},"required":["bindings"]} as const;
+const S_epic_copy_folders = {"properties":{"folders":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["folders"]} as const;
+const S_epic_copy_sections = {"properties":{"sections":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["sections"]} as const;
+const S_epic_copy_tracks = {"properties":{"tracks":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["tracks"]} as const;
 const S_epic_create = {"properties":{"path":{"type":"string"}},"required":["path"]} as const;
 const S_epic_create_camera = {"properties":{"spawnable":{"type":"boolean"}}} as const;
 const S_epic_create_level_sequence = {"properties":{"package_path":{"type":"string"},"asset_name":{"type":"string"}},"required":["package_path","asset_name"]} as const;
-const S_epic_create_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"node_type":{"type":"string"},"position":{"type":"object"},"node_name":{"type":"string"}},"required":["control_rig","graph","node_type","node_name"]} as const;
+const S_epic_create_node = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"node_type":{"type":"string"},"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}}},"node_name":{"type":"string"}},"required":["control_rig","graph","node_type","node_name"]} as const;
 const S_epic_curve_editor_empty_selection = {"properties":{}} as const;
-const S_epic_curve_editor_select_keys = {"properties":{"channel":{"type":"object"},"indices":{"type":"array"}},"required":["channel","indices"]} as const;
+const S_epic_curve_editor_select_keys = {"properties":{"channel":{"type":"object","properties":{"channelName":{"type":"string"},"section":{"type":"object","properties":{"refPath":{}}}}},"indices":{"type":"array","items":{"type":"integer"}}},"required":["channel","indices"]} as const;
 const S_epic_delete_all_marked_frames = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_delete_anim_layer = {"properties":{"index":{"type":"integer"}},"required":["index"]} as const;
 const S_epic_delete_marked_frame = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"index":{"type":"integer"}},"required":["sequence","index"]} as const;
@@ -81,15 +81,15 @@ const S_epic_delete_space = {"properties":{"sequence":{"type":"object","properti
 const S_epic_disconnect_pins = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"source_pin":{"type":"object","properties":{"refPath":{}}},"target_pin":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","graph","source_pin","target_pin"]} as const;
 const S_epic_duplicate_anim_layer = {"properties":{"index":{"type":"integer"}},"required":["index"]} as const;
 const S_epic_empty_selection = {"properties":{}} as const;
-const S_epic_export_anim_sequence = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"anim_sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"},"create_link":{"type":"boolean"}},"required":["world","sequence","anim_sequence","binding"]} as const;
-const S_epic_export_fbx = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"bindings":{"type":"array"},"fbx_file_path":{"type":"string"},"override_options":{"type":"object","properties":{"refPath":{}}}},"required":["world","sequence","bindings","fbx_file_path"]} as const;
+const S_epic_export_anim_sequence = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"anim_sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"create_link":{"type":"boolean"}},"required":["world","sequence","anim_sequence","binding"]} as const;
+const S_epic_export_fbx = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"fbx_file_path":{"type":"string"},"override_options":{"type":"object","properties":{"refPath":{}}}},"required":["world","sequence","bindings","fbx_file_path"]} as const;
 const S_epic_export_fbx_from_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"export_file_path":{"type":"string"},"ascii":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","export_file_path"]} as const;
 const S_epic_find_binding_by_name = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["sequence","name"]} as const;
 const S_epic_find_binding_by_tag = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"tag_name":{"type":"string"}},"required":["sequence","tag_name"]} as const;
 const S_epic_find_bindings_by_tag = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"tag_name":{"type":"string"}},"required":["sequence","tag_name"]} as const;
 const S_epic_find_marked_frame_by_label = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"label":{"type":"string"}},"required":["sequence","label"]} as const;
-const S_epic_find_or_create_track = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"},"control_rig_asset_path":{"type":"string"},"is_layered":{"type":"boolean"}},"required":["sequence","binding","control_rig_asset_path"]} as const;
-const S_epic_find_tracks_by_type = {"properties":{"binding":{"type":"object"},"track_type":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track_type"]} as const;
+const S_epic_find_or_create_track = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"control_rig_asset_path":{"type":"string"},"is_layered":{"type":"boolean"}},"required":["sequence","binding","control_rig_asset_path"]} as const;
+const S_epic_find_tracks_by_type = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"track_type":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track_type"]} as const;
 const S_epic_fix_actor_references = {"properties":{}} as const;
 const S_epic_focus_parent_sequence = {"properties":{}} as const;
 const S_epic_focus_sub_sequence = {"properties":{"sub_section":{"type":"object","properties":{"refPath":{}}}},"required":["sub_section"]} as const;
@@ -108,49 +108,49 @@ const S_epic_get_anim_mode_local_spaces = {"properties":{}} as const;
 const S_epic_get_anim_mode_nulls = {"properties":{}} as const;
 const S_epic_get_anim_mode_only_rig_sel = {"properties":{}} as const;
 const S_epic_get_backward_solve_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig"]} as const;
-const S_epic_get_binding_id = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"}},"required":["sequence","binding"]} as const;
-const S_epic_get_binding_name = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_get_binding_tags = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_get_binding_id = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["sequence","binding"]} as const;
+const S_epic_get_binding_name = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_get_binding_tags = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_get_bindings = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_get_bone_children = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"bone_name":{"type":"string"}},"required":["mesh","bone_name"]} as const;
 const S_epic_get_bone_names = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_bone_parent = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"bone_name":{"type":"string"}},"required":["mesh","bone_name"]} as const;
 const S_epic_get_bool = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
-const S_epic_get_bound_objects = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_get_bound_objects = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_get_bounds = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_channel_names = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
-const S_epic_get_child_possessables = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_get_children = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"},"recursive":{"type":"boolean"}},"required":["control_rig","item"]} as const;
+const S_epic_get_child_possessables = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_get_children = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"recursive":{"type":"boolean"}},"required":["control_rig","item"]} as const;
 const S_epic_get_clock_source = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_get_connected_pins = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"pin":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","pin"]} as const;
 const S_epic_get_control_rigs = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_get_controls_info = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"}},"required":["sequence","control_rig_asset_path"]} as const;
 const S_epic_get_controls_mask = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_name":{"type":"string"}},"required":["section","control_name"]} as const;
 const S_epic_get_current_sequence = {"properties":{}} as const;
-const S_epic_get_curve_editor_selected_keys = {"properties":{"channel":{"type":"object"}},"required":["channel"]} as const;
-const S_epic_get_custom_binding_objects = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_get_custom_binding_type = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_get_curve_editor_selected_keys = {"properties":{"channel":{"type":"object","properties":{"channelName":{"type":"string"},"section":{"type":"object","properties":{"refPath":{}}}}}},"required":["channel"]} as const;
+const S_epic_get_custom_binding_objects = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_get_custom_binding_type = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_get_custom_bindings_of_type = {"properties":{"binding_type_class":{"type":"string"}},"required":["binding_type_class"]} as const;
 const S_epic_get_deactivated_nodes = {"properties":{}} as const;
 const S_epic_get_default_value = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"}},"required":["section","channel_name"]} as const;
 const S_epic_get_display_rate = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
-const S_epic_get_elements = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"element_type":{"type":"string"}},"required":["control_rig"]} as const;
+const S_epic_get_elements = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"element_type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]}},"required":["control_rig"]} as const;
 const S_epic_get_euler_transform = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_get_evaluation_type = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
-const S_epic_get_event_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string"}},"required":["control_rig","event_type"]} as const;
+const S_epic_get_event_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"event_type":{"type":"string","enum":["FORWARD_SOLVE","BACKWARD_SOLVE","INTERACTION"]}},"required":["control_rig","event_type"]} as const;
 const S_epic_get_float = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_get_focused_sequence = {"properties":{}} as const;
 const S_epic_get_folder_contents = {"properties":{"folder":{"type":"object","properties":{"refPath":{}}}},"required":["folder"]} as const;
 const S_epic_get_forward_solve_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig"]} as const;
-const S_epic_get_global_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"},"initial":{"type":"boolean"}},"required":["control_rig","item"]} as const;
+const S_epic_get_global_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"initial":{"type":"boolean"}},"required":["control_rig","item"]} as const;
 const S_epic_get_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph_name":{"type":"string"}},"required":["control_rig","graph_name"]} as const;
 const S_epic_get_int = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_get_interaction_graph = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig"]} as const;
 const S_epic_get_keys = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"}},"required":["section","channel_name"]} as const;
-const S_epic_get_keys_by_index = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"indices":{"type":"array"}},"required":["section","channel_name","indices"]} as const;
+const S_epic_get_keys_by_index = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"indices":{"type":"array","items":{"type":"integer"}}},"required":["section","channel_name","indices"]} as const;
 const S_epic_get_linked_anim_sequences = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_get_linked_level_sequence = {"properties":{"anim_sequence":{"type":"object","properties":{"refPath":{}}}},"required":["anim_sequence"]} as const;
-const S_epic_get_local_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"},"initial":{"type":"boolean"}},"required":["control_rig","item"]} as const;
+const S_epic_get_local_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"initial":{"type":"boolean"}},"required":["control_rig","item"]} as const;
 const S_epic_get_locked_nodes = {"properties":{}} as const;
 const S_epic_get_lod_count = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_loop_mode = {"properties":{}} as const;
@@ -159,12 +159,12 @@ const S_epic_get_material = {"properties":{"mesh":{"type":"object","properties":
 const S_epic_get_material_slots = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_morph_target_names = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_muted_nodes = {"properties":{}} as const;
-const S_epic_get_node_label = {"properties":{"node":{"type":"object"}},"required":["node"]} as const;
+const S_epic_get_node_label = {"properties":{"node":{"type":"object","properties":{"type":{"type":"string"}}}},"required":["node"]} as const;
 const S_epic_get_node_position = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"node":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","node"]} as const;
-const S_epic_get_outliner_children = {"properties":{"node":{"type":"object"},"type_filter":{"type":"string"}},"required":["node"]} as const;
+const S_epic_get_outliner_children = {"properties":{"node":{"type":"object","properties":{"type":{"type":"string"}}},"type_filter":{"type":"string"}},"required":["node"]} as const;
 const S_epic_get_outliner_selection = {"properties":{}} as const;
 const S_epic_get_outliner_tree = {"properties":{}} as const;
-const S_epic_get_parent = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"}},"required":["control_rig","item"]} as const;
+const S_epic_get_parent = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}}},"required":["control_rig","item"]} as const;
 const S_epic_get_physics_asset = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}}},"required":["mesh"]} as const;
 const S_epic_get_pin_value = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"pin":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","pin"]} as const;
 const S_epic_get_pinned_nodes = {"properties":{}} as const;
@@ -188,7 +188,7 @@ const S_epic_get_section_properties = {"properties":{"section":{"type":"object",
 const S_epic_get_section_range = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
 const S_epic_get_section_to_key = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
 const S_epic_get_sections = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
-const S_epic_get_sections_for_nodes = {"properties":{"nodes":{"type":"array"}},"required":["nodes"]} as const;
+const S_epic_get_sections_for_nodes = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}}},"required":["nodes"]} as const;
 const S_epic_get_selected_bindings = {"properties":{}} as const;
 const S_epic_get_selected_channels = {"properties":{}} as const;
 const S_epic_get_selected_controls = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"}},"required":["sequence","control_rig_asset_path"]} as const;
@@ -209,7 +209,7 @@ const S_epic_get_track_condition = {"properties":{"track":{"type":"object","prop
 const S_epic_get_track_display_name = {"properties":{"track":{"type":"object","properties":{"refPath":{}}}},"required":["track"]} as const;
 const S_epic_get_track_filter_names = {"properties":{}} as const;
 const S_epic_get_track_row_condition = {"properties":{"track":{"type":"object","properties":{"refPath":{}}},"row_index":{"type":"integer"}},"required":["track","row_index"]} as const;
-const S_epic_get_tracks_on_binding = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_get_tracks_on_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_get_tracks_on_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_get_transform = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_get_variable = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["control_rig","name"]} as const;
@@ -222,96 +222,96 @@ const S_epic_has_section_end_frame = {"properties":{"section":{"type":"object","
 const S_epic_has_section_start_frame = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
 const S_epic_hide_all_controls = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
 const S_epic_import_bones_from_asset = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"skeletal_mesh":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","skeletal_mesh"]} as const;
-const S_epic_import_fbx = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"bindings":{"type":"array"},"import_settings":{"type":"object","properties":{"refPath":{}}},"fbx_file_path":{"type":"string"}},"required":["world","sequence","bindings","import_settings","fbx_file_path"]} as const;
-const S_epic_import_fbx_to_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"import_file_path":{"type":"string"},"selected_controls":{"type":"array"}},"required":["sequence","control_rig_asset_path","import_file_path","selected_controls"]} as const;
+const S_epic_import_fbx = {"properties":{"world":{"type":"object","properties":{"refPath":{}}},"sequence":{"type":"object","properties":{"refPath":{}}},"bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"import_settings":{"type":"object","properties":{"refPath":{}}},"fbx_file_path":{"type":"string"}},"required":["world","sequence","bindings","import_settings","fbx_file_path"]} as const;
+const S_epic_import_fbx_to_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"import_file_path":{"type":"string"},"selected_controls":{"type":"array","items":{"type":"string"}}},"required":["sequence","control_rig_asset_path","import_file_path","selected_controls"]} as const;
 const S_epic_import_file = {"properties":{"folder_path":{"type":"string"},"asset_name":{"type":"string"},"source_file":{"type":"string"},"skeleton":{"type":"object","properties":{"refPath":{}}},"import_materials":{"type":"boolean"},"import_textures":{"type":"boolean"},"import_animations":{"type":"boolean"},"create_physics_asset":{"type":"boolean"}},"required":["folder_path","asset_name","source_file"]} as const;
 const S_epic_is_camera_cut_locked = {"properties":{}} as const;
 const S_epic_is_curve_editor_open = {"properties":{}} as const;
-const S_epic_is_curve_shown = {"properties":{"channel":{"type":"object"}},"required":["channel"]} as const;
+const S_epic_is_curve_shown = {"properties":{"channel":{"type":"object","properties":{"channelName":{"type":"string"},"section":{"type":"object","properties":{"refPath":{}}}}}},"required":["channel"]} as const;
 const S_epic_is_fk_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"}},"required":["sequence","control_rig_asset_path"]} as const;
 const S_epic_is_layered_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"}},"required":["sequence","control_rig_asset_path"]} as const;
-const S_epic_is_node_expanded = {"properties":{"node":{"type":"object"}},"required":["node"]} as const;
+const S_epic_is_node_expanded = {"properties":{"node":{"type":"object","properties":{"type":{"type":"string"}}}},"required":["node"]} as const;
 const S_epic_is_playback_range_locked = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_is_playing = {"properties":{}} as const;
 const S_epic_is_sequence_locked = {"properties":{}} as const;
 const S_epic_is_track_filter_active = {"properties":{"name":{"type":"string"}},"required":["name"]} as const;
-const S_epic_key_controls = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array"}},"required":["section","control_names"]} as const;
-const S_epic_key_controls_at_frames = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array"},"frames":{"type":"array"}},"required":["section","control_names","frames"]} as const;
-const S_epic_link_anim_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"anim_sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object"}},"required":["sequence","anim_sequence","binding"]} as const;
+const S_epic_key_controls = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array","items":{"type":"string"}}},"required":["section","control_names"]} as const;
+const S_epic_key_controls_at_frames = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array","items":{"type":"string"}},"frames":{"type":"array","items":{"type":"integer"}}},"required":["section","control_names","frames"]} as const;
+const S_epic_link_anim_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"anim_sequence":{"type":"object","properties":{"refPath":{}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["sequence","anim_sequence","binding"]} as const;
 const S_epic_list_graphs = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig"]} as const;
 const S_epic_list_nodes = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","graph"]} as const;
 const S_epic_list_pins = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"node":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig","node"]} as const;
 const S_epic_list_variables = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}}},"required":["control_rig"]} as const;
 const S_epic_load_anim_into_rig = {"properties":{"cr_section":{"type":"object","properties":{"refPath":{}}},"anim_sequence_path":{"type":"string"},"start_frame":{"type":"integer"},"reset_controls":{"type":"boolean"},"key_reduce":{"type":"boolean"},"tolerance":{"type":"number"}},"required":["cr_section","anim_sequence_path"]} as const;
-const S_epic_merge_anim_layers = {"properties":{"indices":{"type":"array"}},"required":["indices"]} as const;
+const S_epic_merge_anim_layers = {"properties":{"indices":{"type":"array","items":{"type":"integer"}}},"required":["indices"]} as const;
 const S_epic_mirror_selected_controls = {"properties":{}} as const;
 const S_epic_move_space = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"old_frame":{"type":"integer"},"new_frame":{"type":"integer"}},"required":["sequence","control_rig_asset_path","control_name","old_frame","new_frame"]} as const;
 const S_epic_open_curve_editor = {"properties":{}} as const;
 const S_epic_open_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}}},"required":["sequence"]} as const;
 const S_epic_paste_bindings = {"properties":{"paste_token":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}},"parent_folder":{"type":"object","properties":{"refPath":{}}}},"required":["paste_token","sequence"]} as const;
 const S_epic_paste_folders = {"properties":{"paste_token":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}},"parent_folder":{"type":"object","properties":{"refPath":{}}}},"required":["paste_token","sequence"]} as const;
-const S_epic_paste_sections = {"properties":{"paste_token":{"type":"string"},"target_tracks":{"type":"array"},"paste_frame":{"type":"integer"}},"required":["paste_token","target_tracks"]} as const;
-const S_epic_paste_tracks = {"properties":{"paste_token":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}},"target_bindings":{"type":"array"},"parent_folder":{"type":"object","properties":{"refPath":{}}}},"required":["paste_token","sequence","target_bindings"]} as const;
+const S_epic_paste_sections = {"properties":{"paste_token":{"type":"string"},"target_tracks":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"paste_frame":{"type":"integer"}},"required":["paste_token","target_tracks"]} as const;
+const S_epic_paste_tracks = {"properties":{"paste_token":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}},"target_bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"parent_folder":{"type":"object","properties":{"refPath":{}}}},"required":["paste_token","sequence","target_bindings"]} as const;
 const S_epic_pause = {"properties":{}} as const;
 const S_epic_play = {"properties":{}} as const;
 const S_epic_play_to = {"properties":{"frame":{"type":"integer"}},"required":["frame"]} as const;
-const S_epic_rebind_component = {"properties":{"component_bindings":{"type":"array"},"component_name":{"type":"string"}},"required":["component_bindings","component_name"]} as const;
+const S_epic_rebind_component = {"properties":{"component_bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"component_name":{"type":"string"}},"required":["component_bindings","component_name"]} as const;
 const S_epic_refresh_sequence = {"properties":{}} as const;
-const S_epic_remove_actors_from_binding = {"properties":{"actors":{"type":"array"},"binding":{"type":"object"}},"required":["actors","binding"]} as const;
-const S_epic_remove_all_bindings = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_remove_binding = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_remove_actors_from_binding = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["actors","binding"]} as const;
+const S_epic_remove_all_bindings = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_remove_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_remove_binding_tag = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"tag_name":{"type":"string"}},"required":["sequence","tag_name"]} as const;
-const S_epic_remove_invalid_bindings = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
+const S_epic_remove_invalid_bindings = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
 const S_epic_remove_key_at_frame = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"frame":{"type":"integer"}},"required":["section","channel_name","frame"]} as const;
 const S_epic_remove_root_folder = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"folder":{"type":"object","properties":{"refPath":{}}}},"required":["sequence","folder"]} as const;
 const S_epic_remove_section = {"properties":{"track":{"type":"object","properties":{"refPath":{}}},"section":{"type":"object","properties":{"refPath":{}}}},"required":["track","section"]} as const;
 const S_epic_remove_socket = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"socket_name":{"type":"string"}},"required":["mesh","socket_name"]} as const;
-const S_epic_remove_track = {"properties":{"binding":{"type":"object"},"track":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track"]} as const;
+const S_epic_remove_track = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"track":{"type":"object","properties":{"refPath":{}}}},"required":["binding","track"]} as const;
 const S_epic_remove_track_from_sequence = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"track":{"type":"object","properties":{"refPath":{}}}},"required":["sequence","track"]} as const;
 const S_epic_remove_variable = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"name":{"type":"string"}},"required":["control_rig","name"]} as const;
 const S_epic_rename_socket = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"old_name":{"type":"string"},"new_name":{"type":"string"}},"required":["mesh","old_name","new_name"]} as const;
 const S_epic_reorder_anim_layers = {"properties":{"old_index":{"type":"integer"},"new_index":{"type":"integer"}},"required":["old_index","new_index"]} as const;
-const S_epic_replace_binding_with_actors = {"properties":{"actors":{"type":"array"},"binding":{"type":"object"}},"required":["actors","binding"]} as const;
-const S_epic_save_default_spawnable_state = {"properties":{"binding":{"type":"object"}},"required":["binding"]} as const;
-const S_epic_select_bindings = {"properties":{"bindings":{"type":"array"}},"required":["bindings"]} as const;
-const S_epic_select_channels = {"properties":{"channels":{"type":"array"}},"required":["channels"]} as const;
+const S_epic_replace_binding_with_actors = {"properties":{"actors":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}},"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["actors","binding"]} as const;
+const S_epic_save_default_spawnable_state = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}},"required":["binding"]} as const;
+const S_epic_select_bindings = {"properties":{"bindings":{"type":"array","items":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}}}},"required":["bindings"]} as const;
+const S_epic_select_channels = {"properties":{"channels":{"type":"array","items":{"type":"object","properties":{"channelName":{"type":"string"},"section":{"type":"object","properties":{"refPath":{}}}}}}},"required":["channels"]} as const;
 const S_epic_select_control = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"selected":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name"]} as const;
-const S_epic_select_folders = {"properties":{"folders":{"type":"array"}},"required":["folders"]} as const;
+const S_epic_select_folders = {"properties":{"folders":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["folders"]} as const;
 const S_epic_select_mirrored_controls = {"properties":{}} as const;
-const S_epic_select_sections = {"properties":{"sections":{"type":"array"}},"required":["sections"]} as const;
-const S_epic_select_tracks = {"properties":{"tracks":{"type":"array"}},"required":["tracks"]} as const;
+const S_epic_select_sections = {"properties":{"sections":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["sections"]} as const;
+const S_epic_select_tracks = {"properties":{"tracks":{"type":"array","items":{"type":"object","properties":{"refPath":{}}}}},"required":["tracks"]} as const;
 const S_epic_set_anim_mode_gizmo_scale = {"properties":{"scale":{"type":"number"}},"required":["scale"]} as const;
 const S_epic_set_anim_mode_hide_manips = {"properties":{"hide":{"type":"boolean"}},"required":["hide"]} as const;
 const S_epic_set_anim_mode_hierarchy = {"properties":{"enabled":{"type":"boolean"}},"required":["enabled"]} as const;
 const S_epic_set_anim_mode_local_spaces = {"properties":{"enabled":{"type":"boolean"}},"required":["enabled"]} as const;
 const S_epic_set_anim_mode_nulls = {"properties":{"enabled":{"type":"boolean"}},"required":["enabled"]} as const;
 const S_epic_set_anim_mode_only_rig_sel = {"properties":{"only_rig":{"type":"boolean"}},"required":["only_rig"]} as const;
-const S_epic_set_binding_name = {"properties":{"binding":{"type":"object"},"name":{"type":"string"}},"required":["binding","name"]} as const;
+const S_epic_set_binding_name = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"name":{"type":"string"}},"required":["binding","name"]} as const;
 const S_epic_set_bool = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"},"value":{"type":"boolean"},"set_key":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name","frame","value"]} as const;
 const S_epic_set_byte_track_enum = {"properties":{"track":{"type":"object","properties":{"refPath":{}}},"enum_class_path":{"type":"string"}},"required":["track","enum_class_path"]} as const;
 const S_epic_set_camera_cut_binding = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"camera_binding_id":{"type":"string"}},"required":["section","camera_binding_id"]} as const;
 const S_epic_set_camera_lock = {"properties":{"lock":{"type":"boolean"}},"required":["lock"]} as const;
 const S_epic_set_clock_source = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"clock_source":{"type":"string"}},"required":["sequence","clock_source"]} as const;
-const S_epic_set_controls_mask = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array"},"visible":{"type":"boolean"}},"required":["section","control_names","visible"]} as const;
+const S_epic_set_controls_mask = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"control_names":{"type":"array","items":{"type":"string"}},"visible":{"type":"boolean"}},"required":["section","control_names","visible"]} as const;
 const S_epic_set_default_value = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"channel_name":{"type":"string"},"value":{"type":"number"}},"required":["section","channel_name","value"]} as const;
 const S_epic_set_display_rate = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"numerator":{"type":"integer"},"denominator":{"type":"integer"}},"required":["sequence","numerator"]} as const;
 const S_epic_set_euler_transform = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"},"location_x":{"type":"number"},"location_y":{"type":"number"},"location_z":{"type":"number"},"rotation_pitch":{"type":"number"},"rotation_yaw":{"type":"number"},"rotation_roll":{"type":"number"},"scale_x":{"type":"number"},"scale_y":{"type":"number"},"scale_z":{"type":"number"},"set_key":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_set_evaluation_type = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"eval_type":{"type":"string"}},"required":["sequence","eval_type"]} as const;
 const S_epic_set_float = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"},"value":{"type":"number"},"set_key":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name","frame","value"]} as const;
-const S_epic_set_global_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"},"transform":{"type":"object"},"initial":{"type":"boolean"}},"required":["control_rig","item","transform"]} as const;
+const S_epic_set_global_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"initial":{"type":"boolean"}},"required":["control_rig","item","transform"]} as const;
 const S_epic_set_int = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"},"value":{"type":"integer"},"set_key":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name","frame","value"]} as const;
 const S_epic_set_layered_mode = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"is_layered":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","is_layered"]} as const;
-const S_epic_set_local_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object"},"transform":{"type":"object"},"initial":{"type":"boolean"}},"required":["control_rig","item","transform"]} as const;
+const S_epic_set_local_transform = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"item":{"type":"object","properties":{"type":{"type":"string","enum":["None","Bone","Null","Space","Control","Curve","Physics","Reference","Connector","Socket","All","First","Last","ToResetAfterConstructionEvent","TransformTypes"]},"name":{"type":"string"}}},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}},"initial":{"type":"boolean"}},"required":["control_rig","item","transform"]} as const;
 const S_epic_set_loop_mode = {"properties":{"loop":{"type":"boolean"}},"required":["loop"]} as const;
 const S_epic_set_material = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"slot_name":{"type":"string"},"material":{"type":"object","properties":{"refPath":{}}}},"required":["mesh","slot_name","material"]} as const;
-const S_epic_set_node_deactivated = {"properties":{"nodes":{"type":"array"},"deactivated":{"type":"boolean"}},"required":["nodes","deactivated"]} as const;
-const S_epic_set_node_expanded = {"properties":{"nodes":{"type":"array"},"expanded":{"type":"boolean"}},"required":["nodes","expanded"]} as const;
-const S_epic_set_node_locked = {"properties":{"nodes":{"type":"array"},"locked":{"type":"boolean"}},"required":["nodes","locked"]} as const;
-const S_epic_set_node_muted = {"properties":{"nodes":{"type":"array"},"muted":{"type":"boolean"}},"required":["nodes","muted"]} as const;
-const S_epic_set_node_pinned = {"properties":{"nodes":{"type":"array"},"pinned":{"type":"boolean"}},"required":["nodes","pinned"]} as const;
-const S_epic_set_node_position = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"node":{"type":"object","properties":{"refPath":{}}},"position":{"type":"object"}},"required":["control_rig","graph","node","position"]} as const;
-const S_epic_set_node_solo = {"properties":{"nodes":{"type":"array"},"soloed":{"type":"boolean"}},"required":["nodes","soloed"]} as const;
-const S_epic_set_outliner_selection = {"properties":{"nodes":{"type":"array"}},"required":["nodes"]} as const;
+const S_epic_set_node_deactivated = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"deactivated":{"type":"boolean"}},"required":["nodes","deactivated"]} as const;
+const S_epic_set_node_expanded = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"expanded":{"type":"boolean"}},"required":["nodes","expanded"]} as const;
+const S_epic_set_node_locked = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"locked":{"type":"boolean"}},"required":["nodes","locked"]} as const;
+const S_epic_set_node_muted = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"muted":{"type":"boolean"}},"required":["nodes","muted"]} as const;
+const S_epic_set_node_pinned = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"pinned":{"type":"boolean"}},"required":["nodes","pinned"]} as const;
+const S_epic_set_node_position = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"node":{"type":"object","properties":{"refPath":{}}},"position":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}}}},"required":["control_rig","graph","node","position"]} as const;
+const S_epic_set_node_solo = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}},"soloed":{"type":"boolean"}},"required":["nodes","soloed"]} as const;
+const S_epic_set_outliner_selection = {"properties":{"nodes":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string"}}}}},"required":["nodes"]} as const;
 const S_epic_set_pin_value = {"properties":{"control_rig":{"type":"object","properties":{"refPath":{}}},"graph":{"type":"object","properties":{"refPath":{}}},"pin":{"type":"object","properties":{"refPath":{}}},"value":{"type":"string"}},"required":["control_rig","graph","pin","value"]} as const;
 const S_epic_set_playback_range = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"}},"required":["sequence","start_frame","end_frame"]} as const;
 const S_epic_set_playback_range_locked = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"locked":{"type":"boolean"}},"required":["sequence","locked"]} as const;
@@ -335,7 +335,7 @@ const S_epic_set_section_range = {"properties":{"section":{"type":"object","prop
 const S_epic_set_section_start_bounded = {"properties":{"section":{"type":"object","properties":{"refPath":{}}},"bounded":{"type":"boolean"}},"required":["section","bounded"]} as const;
 const S_epic_set_selection_range = {"properties":{"start_frame":{"type":"integer"},"end_frame":{"type":"integer"}},"required":["start_frame","end_frame"]} as const;
 const S_epic_set_sequence_locked = {"properties":{"lock":{"type":"boolean"}},"required":["lock"]} as const;
-const S_epic_set_socket_transform = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"socket_name":{"type":"string"},"transform":{"type":"object"}},"required":["mesh","socket_name","transform"]} as const;
+const S_epic_set_socket_transform = {"properties":{"mesh":{"type":"object","properties":{"refPath":{}}},"socket_name":{"type":"string"},"transform":{"type":"object","properties":{"location":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}},"rotation":{"type":"object","properties":{"pitch":{"type":"number"},"yaw":{"type":"number"},"roll":{"type":"number"}}},"scale":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}}}}}},"required":["mesh","socket_name","transform"]} as const;
 const S_epic_set_space = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"space_type":{"type":"string"},"frame":{"type":"integer"},"space_target":{"type":"string"}},"required":["sequence","control_rig_asset_path","control_name","space_type","frame","space_target"]} as const;
 const S_epic_set_tick_resolution = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"numerator":{"type":"integer"},"denominator":{"type":"integer"}},"required":["sequence","numerator"]} as const;
 const S_epic_set_track_condition = {"properties":{"track":{"type":"object","properties":{"refPath":{}}},"condition_class":{"type":"string"}},"required":["track","condition_class"]} as const;
@@ -348,11 +348,11 @@ const S_epic_set_view_range = {"properties":{"sequence":{"type":"object","proper
 const S_epic_set_work_range = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"start_seconds":{"type":"number"},"end_seconds":{"type":"number"}},"required":["sequence","start_seconds","end_seconds"]} as const;
 const S_epic_set_world_transform = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_name":{"type":"string"},"frame":{"type":"integer"},"location_x":{"type":"number"},"location_y":{"type":"number"},"location_z":{"type":"number"},"rotation_pitch":{"type":"number"},"rotation_yaw":{"type":"number"},"rotation_roll":{"type":"number"},"set_key":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_name","frame"]} as const;
 const S_epic_show_all_controls = {"properties":{"section":{"type":"object","properties":{"refPath":{}}}},"required":["section"]} as const;
-const S_epic_show_curve = {"properties":{"channel":{"type":"object"},"show":{"type":"boolean"}},"required":["channel","show"]} as const;
-const S_epic_snap_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_names":{"type":"array"},"target_actor_name":{"type":"string"},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"},"keep_offset":{"type":"boolean"},"snap_position":{"type":"boolean"},"snap_rotation":{"type":"boolean"},"snap_scale":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_names","target_actor_name","start_frame","end_frame"]} as const;
-const S_epic_tag_binding = {"properties":{"binding":{"type":"object"},"tag_name":{"type":"string"}},"required":["binding","tag_name"]} as const;
+const S_epic_show_curve = {"properties":{"channel":{"type":"object","properties":{"channelName":{"type":"string"},"section":{"type":"object","properties":{"refPath":{}}}}},"show":{"type":"boolean"}},"required":["channel","show"]} as const;
+const S_epic_snap_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"control_names":{"type":"array","items":{"type":"string"}},"target_actor_name":{"type":"string"},"start_frame":{"type":"integer"},"end_frame":{"type":"integer"},"keep_offset":{"type":"boolean"},"snap_position":{"type":"boolean"},"snap_rotation":{"type":"boolean"},"snap_scale":{"type":"boolean"}},"required":["sequence","control_rig_asset_path","control_names","target_actor_name","start_frame","end_frame"]} as const;
+const S_epic_tag_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"tag_name":{"type":"string"}},"required":["binding","tag_name"]} as const;
 const S_epic_tween_control_rig = {"properties":{"sequence":{"type":"object","properties":{"refPath":{}}},"control_rig_asset_path":{"type":"string"},"tween_value":{"type":"number"}},"required":["sequence","control_rig_asset_path","tween_value"]} as const;
-const S_epic_untag_binding = {"properties":{"binding":{"type":"object"},"tag_name":{"type":"string"}},"required":["binding","tag_name"]} as const;
+const S_epic_untag_binding = {"properties":{"binding":{"type":"object","properties":{"bindingId":{"type":"string"},"sequence":{"type":"object","properties":{"refPath":{}}}}},"tag_name":{"type":"string"}},"required":["binding","tag_name"]} as const;
 const S_epic_zero_transforms = {"properties":{"selection_only":{"type":"boolean"},"include_channels":{"type":"boolean"}}} as const;
 
 /** 341 wrapped engine tools routed to the `animation` category. */
@@ -2072,11 +2072,11 @@ export const schema: Record<string, z.ZodType> = {
   actor_name: z.string().optional(),
   actor_names: z.array(z.unknown()).optional(),
   actors: z.array(z.unknown()).optional(),
-  anim_sequence: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  anim_sequence: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   anim_sequence_path: z.string().optional(),
   ascii: z.boolean().optional(),
   asset_name: z.string().optional(),
-  binding: z.record(z.unknown()).optional(),
+  binding: z.record(z.string(), z.unknown()).optional(),
   binding_type_class: z.string().optional(),
   bindings: z.array(z.unknown()).optional(),
   blend_type: z.string().optional(),
@@ -2084,7 +2084,7 @@ export const schema: Record<string, z.ZodType> = {
   bone_name: z.string().optional(),
   bounded: z.boolean().optional(),
   camera_binding_id: z.string().optional(),
-  channel: z.record(z.unknown()).optional(),
+  channel: z.record(z.string(), z.unknown()).optional(),
   channel_name: z.string().optional(),
   channels: z.array(z.unknown()).optional(),
   clock_source: z.string().optional(),
@@ -2094,9 +2094,9 @@ export const schema: Record<string, z.ZodType> = {
   condition_class: z.string().optional(),
   control_name: z.string().optional(),
   control_names: z.array(z.unknown()).optional(),
-  control_rig: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  control_rig: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   control_rig_asset_path: z.string().optional(),
-  cr_section: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  cr_section: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   create_link: z.boolean().optional(),
   create_physics_asset: z.boolean().optional(),
   deactivated: z.boolean().optional(),
@@ -2114,18 +2114,18 @@ export const schema: Record<string, z.ZodType> = {
   expanded: z.boolean().optional(),
   export_file_path: z.string().optional(),
   fbx_file_path: z.string().optional(),
-  folder: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  folder: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   folder_path: z.string().optional(),
   folders: z.array(z.unknown()).optional(),
   frame: z.number().optional(),
   frames: z.unknown().optional(),
-  graph: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  graph: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   graph_name: z.string().optional(),
   hide: z.boolean().optional(),
   import_animations: z.boolean().optional(),
   import_file_path: z.string().optional(),
   import_materials: z.boolean().optional(),
-  import_settings: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  import_settings: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   import_textures: z.boolean().optional(),
   include_channels: z.boolean().optional(),
   index: z.number().optional(),
@@ -2136,7 +2136,7 @@ export const schema: Record<string, z.ZodType> = {
   is_layered: z.boolean().optional(),
   is_public: z.boolean().optional(),
   is_read_only: z.boolean().optional(),
-  item: z.record(z.unknown()).optional(),
+  item: z.record(z.string(), z.unknown()).optional(),
   keep_offset: z.boolean().optional(),
   key_reduce: z.boolean().optional(),
   label: z.string().optional(),
@@ -2147,8 +2147,8 @@ export const schema: Record<string, z.ZodType> = {
   locked: z.boolean().optional(),
   lod_index: z.number().optional(),
   loop: z.boolean().optional(),
-  material: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  mesh: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  material: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  mesh: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   muted: z.boolean().optional(),
   name: z.string().optional(),
   new_frame: z.number().optional(),
@@ -2160,25 +2160,25 @@ export const schema: Record<string, z.ZodType> = {
   node_type: z.string().optional(),
   nodes: z.array(z.unknown()).optional(),
   numerator: z.number().optional(),
-  obj: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  obj: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   old_frame: z.number().optional(),
   old_index: z.number().optional(),
   old_name: z.string().optional(),
   only_rig: z.boolean().optional(),
   operation: z.string().optional(),
   order: z.number().optional(),
-  override_options: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  override_options: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   package_path: z.string().optional(),
-  parent: z.record(z.unknown()).optional(),
-  parent_folder: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  parent: z.record(z.string(), z.unknown()).optional(),
+  parent_folder: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   paste_frame: z.number().optional(),
   paste_token: z.string().optional(),
   path: z.string().optional(),
-  physics_asset: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  pin: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  physics_asset: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  pin: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   pinned: z.boolean().optional(),
   pitch: z.number().optional(),
-  position: z.record(z.unknown()).optional(),
+  position: z.record(z.string(), z.unknown()).optional(),
   property_path: z.string().optional(),
   recursive: z.boolean().optional(),
   reduce_keys: z.boolean().optional(),
@@ -2192,17 +2192,17 @@ export const schema: Record<string, z.ZodType> = {
   scale_x: z.number().optional(),
   scale_y: z.number().optional(),
   scale_z: z.number().optional(),
-  section: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  section: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   sections: z.array(z.unknown()).optional(),
   selected: z.boolean().optional(),
   selected_controls: z.array(z.unknown()).optional(),
   selection_only: z.boolean().optional(),
-  sequence: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  sequence: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   set_key: z.boolean().optional(),
-  settings: z.record(z.unknown()).optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
   show: z.boolean().optional(),
-  skeletal_mesh: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  skeleton: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  skeletal_mesh: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  skeleton: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   slot_name: z.string().optional(),
   snap_position: z.boolean().optional(),
   snap_rotation: z.boolean().optional(),
@@ -2210,31 +2210,31 @@ export const schema: Record<string, z.ZodType> = {
   socket_name: z.string().optional(),
   soloed: z.boolean().optional(),
   source_file: z.string().optional(),
-  source_pin: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  source_pin: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   space_target: z.string().optional(),
   space_type: z.string().optional(),
   spawnable: z.boolean().optional(),
   speed: z.number().optional(),
   start_frame: z.number().optional(),
   start_seconds: z.number().optional(),
-  sub_section: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  sub_section: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   tag_name: z.string().optional(),
   target_actor_name: z.string().optional(),
   target_bindings: z.array(z.unknown()).optional(),
-  target_pin: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  target_pin: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   target_tracks: z.array(z.unknown()).optional(),
   tolerance: z.number().optional(),
-  track: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
-  track_type: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  track: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  track_type: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   tracks: z.array(z.unknown()).optional(),
-  transform: z.record(z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
+  transform: z.record(z.string(), z.unknown()).optional().describe("Represents a 3D transformation with optional location, rotation, and scale. Unset fields mean \"identity\" when creating objects and \"don't change\" when modifyin…"),
   tween_value: z.number().optional(),
   type_filter: z.string().optional(),
   type_path: z.string().optional(),
   value: z.unknown().optional(),
   variable_name: z.string().optional(),
   visible: z.boolean().optional(),
-  world: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  world: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   x: z.number().optional(),
   y: z.number().optional(),
   yaw: z.number().optional(),

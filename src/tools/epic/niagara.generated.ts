@@ -14,39 +14,39 @@ import type { ActionSpec } from "../../core/types.js";
 import { bp } from "../../surface/category-tool.js";
 
 const S_epic_add_emitter = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"templateEmitter":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"}},"required":["system","templateEmitter","emitterName"]} as const;
-const S_epic_add_module = {"properties":{"moduleLocationRef":{"type":"object"},"moduleAsset":{"type":"object","properties":{"refPath":{}}}},"required":["moduleLocationRef","moduleAsset"]} as const;
-const S_epic_add_renderer = {"properties":{"newRendererLocation":{"type":"object"},"rendererClass":{"type":"object","properties":{"refPath":{}}}},"required":["newRendererLocation","rendererClass"]} as const;
-const S_epic_add_set_parameter_entry = {"properties":{"moduleRef":{"type":"object"},"entry":{"type":"object"}},"required":["moduleRef","entry"]} as const;
-const S_epic_add_set_parameters_module = {"properties":{"moduleLocationRef":{"type":"object"},"parameters":{"type":"array"}},"required":["moduleLocationRef","parameters"]} as const;
-const S_epic_add_user_variables = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"variablesToAdd":{"type":"array"}},"required":["system","variablesToAdd"]} as const;
+const S_epic_add_module = {"properties":{"moduleLocationRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"moduleAsset":{"type":"object","properties":{"refPath":{}}}},"required":["moduleLocationRef","moduleAsset"]} as const;
+const S_epic_add_renderer = {"properties":{"newRendererLocation":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"rendererClass":{"type":"object","properties":{"refPath":{}}}},"required":["newRendererLocation","rendererClass"]} as const;
+const S_epic_add_set_parameter_entry = {"properties":{"moduleRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"entry":{"type":"object","properties":{"variable":{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}},"defaultValue":{"type":"object","properties":{"struct":{"type":"object","properties":{"refPath":{}}},"value":{}}}}}},"required":["moduleRef","entry"]} as const;
+const S_epic_add_set_parameters_module = {"properties":{"moduleLocationRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"parameters":{"type":"array","items":{"type":"object","properties":{"variable":{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}},"defaultValue":{"type":"object","properties":{"struct":{"type":"object","properties":{"refPath":{}}},"value":{}}}}}}},"required":["moduleLocationRef","parameters"]} as const;
+const S_epic_add_user_variables = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"variablesToAdd":{"type":"array","items":{"type":"object","properties":{"defaultValue":{"type":"object","properties":{"struct":{"type":"object","properties":{"refPath":{}}},"value":{}}},"description":{"type":"string"},"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}}}},"required":["system","variablesToAdd"]} as const;
 const S_epic_apply_stack_issue_fix = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"issueId":{"type":"string"},"fixId":{"type":"string"}},"required":["system","issueId","fixId"]} as const;
 const S_epic_construct_niagara_bpwrapper_from_component = {"properties":{"newAssetPath":{"type":"string"},"component":{"type":"object","properties":{"refPath":{}}},"parentClass":{"type":"object","properties":{"refPath":{}}}},"required":["newAssetPath","component","parentClass"]} as const;
 const S_epic_construct_niagara_bpwrapper_from_system = {"properties":{"newAssetPath":{"type":"string"},"system":{"type":"object","properties":{"refPath":{}}},"parentClass":{"type":"object","properties":{"refPath":{}}}},"required":["newAssetPath","system","parentClass"]} as const;
 const S_epic_create_niagara_system = {"properties":{"assetName":{"type":"string"},"assetPath":{"type":"string"},"templateSystem":{"type":"object","properties":{"refPath":{}}}},"required":["assetName","assetPath","templateSystem"]} as const;
-const S_epic_find_niagara_scripts = {"properties":{"folderPath":{"type":"string"},"name":{"type":"string"},"usages":{"type":"array"},"visibilities":{"type":"array"},"moduleUsageBitmask":{"type":"integer"},"bRecursive":{"type":"boolean"},"bIncludeDeprecated":{"type":"boolean"}},"required":["folderPath","name","usages","visibilities","moduleUsageBitmask","bRecursive","bIncludeDeprecated"]} as const;
+const S_epic_find_niagara_scripts = {"properties":{"folderPath":{"type":"string"},"name":{"type":"string"},"usages":{"type":"array","items":{"type":"string","enum":["Function","Module","DynamicInput","ParticleSpawnScript","ParticleSpawnScriptInterpolated","ParticleUpdateScript","ParticleEventScript","ParticleSimulationStageScript","ParticleGPUComputeScript","EmitterSpawnScript","EmitterUpdateScript","SystemSpawnScript","SystemUpdateScript"]}},"visibilities":{"type":"array","items":{"type":"string","enum":["Invalid","Unexposed","Library","Hidden"]}},"moduleUsageBitmask":{"type":"integer"},"bRecursive":{"type":"boolean"},"bIncludeDeprecated":{"type":"boolean"}},"required":["folderPath","name","usages","visibilities","moduleUsageBitmask","bRecursive","bIncludeDeprecated"]} as const;
 const S_epic_get_asset_discovery_info = {"properties":{}} as const;
-const S_epic_get_available_dynamic_inputs = {"properties":{"type":{"type":"object"}},"required":["type"]} as const;
+const S_epic_get_available_dynamic_inputs = {"properties":{"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}},"required":["type"]} as const;
 const S_epic_get_data_interface_schema = {"properties":{"dataInterfaceClass":{"type":"object","properties":{"refPath":{}}}},"required":["dataInterfaceClass"]} as const;
-const S_epic_get_dynamic_input_chain = {"properties":{"stackInputRef":{"type":"object"}},"required":["stackInputRef"]} as const;
-const S_epic_get_dynamic_input_schema = {"properties":{"dynamicInputReference":{"type":"object"}},"required":["dynamicInputReference"]} as const;
+const S_epic_get_dynamic_input_chain = {"properties":{"stackInputRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["stackInputRef"]} as const;
+const S_epic_get_dynamic_input_schema = {"properties":{"dynamicInputReference":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["dynamicInputReference"]} as const;
 const S_epic_get_dynamic_input_schema_from_asset = {"properties":{"dynamicInputAsset":{"type":"object","properties":{"refPath":{}}}},"required":["dynamicInputAsset"]} as const;
-const S_epic_get_emitter_data = {"properties":{"emitterRef":{"type":"object"}},"required":["emitterRef"]} as const;
-const S_epic_get_emitter_input_values = {"properties":{"emitterRef":{"type":"object"}},"required":["emitterRef"]} as const;
+const S_epic_get_emitter_data = {"properties":{"emitterRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["emitterRef"]} as const;
+const S_epic_get_emitter_input_values = {"properties":{"emitterRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["emitterRef"]} as const;
 const S_epic_get_emitter_schema = {"properties":{}} as const;
-const S_epic_get_emitter_summary = {"properties":{"emitterRef":{"type":"object"}},"required":["emitterRef"]} as const;
-const S_epic_get_emitter_topology = {"properties":{"emitterRef":{"type":"object"}},"required":["emitterRef"]} as const;
-const S_epic_get_module_input_values = {"properties":{"moduleRef":{"type":"object"}},"required":["moduleRef"]} as const;
-const S_epic_get_module_schema = {"properties":{"moduleReference":{"type":"object"}},"required":["moduleReference"]} as const;
+const S_epic_get_emitter_summary = {"properties":{"emitterRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["emitterRef"]} as const;
+const S_epic_get_emitter_topology = {"properties":{"emitterRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["emitterRef"]} as const;
+const S_epic_get_module_input_values = {"properties":{"moduleRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["moduleRef"]} as const;
+const S_epic_get_module_schema = {"properties":{"moduleReference":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["moduleReference"]} as const;
 const S_epic_get_module_schema_from_asset = {"properties":{"moduleAsset":{"type":"object","properties":{"refPath":{}}}},"required":["moduleAsset"]} as const;
-const S_epic_get_module_topology = {"properties":{"moduleRef":{"type":"object"}},"required":["moduleRef"]} as const;
+const S_epic_get_module_topology = {"properties":{"moduleRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["moduleRef"]} as const;
 const S_epic_get_niagara_script_digest = {"properties":{"objectPath":{"type":"string"}},"required":["objectPath"]} as const;
-const S_epic_get_renderer_data = {"properties":{"rendererRef":{"type":"object"}},"required":["rendererRef"]} as const;
+const S_epic_get_renderer_data = {"properties":{"rendererRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["rendererRef"]} as const;
 const S_epic_get_renderer_schema = {"properties":{"rendererClass":{"type":"object","properties":{"refPath":{}}}},"required":["rendererClass"]} as const;
-const S_epic_get_script_stack_input_values = {"properties":{"scriptRef":{"type":"object"}},"required":["scriptRef"]} as const;
-const S_epic_get_script_stack_topology = {"properties":{"scriptRef":{"type":"object"}},"required":["scriptRef"]} as const;
-const S_epic_get_stack_input_data = {"properties":{"stackInputRef":{"type":"object"}},"required":["stackInputRef"]} as const;
-const S_epic_get_stack_input_schema = {"properties":{"inputReference":{"type":"object"}},"required":["inputReference"]} as const;
-const S_epic_get_stack_input_topology = {"properties":{"stackInputRef":{"type":"object"}},"required":["stackInputRef"]} as const;
+const S_epic_get_script_stack_input_values = {"properties":{"scriptRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["scriptRef"]} as const;
+const S_epic_get_script_stack_topology = {"properties":{"scriptRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["scriptRef"]} as const;
+const S_epic_get_stack_input_data = {"properties":{"stackInputRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["stackInputRef"]} as const;
+const S_epic_get_stack_input_schema = {"properties":{"inputReference":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["inputReference"]} as const;
+const S_epic_get_stack_input_topology = {"properties":{"stackInputRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["stackInputRef"]} as const;
 const S_epic_get_stack_issues = {"properties":{"system":{"type":"object","properties":{"refPath":{}}}},"required":["system"]} as const;
 const S_epic_get_system_compile_state = {"properties":{"system":{"type":"object","properties":{"refPath":{}}}},"required":["system"]} as const;
 const S_epic_get_system_data = {"properties":{"system":{"type":"object","properties":{"refPath":{}}}},"required":["system"]} as const;
@@ -55,19 +55,19 @@ const S_epic_get_system_schema = {"properties":{}} as const;
 const S_epic_get_system_summary = {"properties":{"system":{"type":"object","properties":{"refPath":{}}}},"required":["system"]} as const;
 const S_epic_get_user_variables = {"properties":{"component":{"type":"object","properties":{"refPath":{}}}},"required":["component"]} as const;
 const S_epic_get_user_variables__niagara_toolset_system = {"properties":{"system":{"type":"object","properties":{"refPath":{}}}},"required":["system"]} as const;
-const S_epic_get_variable = {"properties":{"component":{"type":"object","properties":{"refPath":{}}},"var":{"type":"object"}},"required":["component","var"]} as const;
-const S_epic_remove_emitter = {"properties":{"emitterToRemove":{"type":"object"}},"required":["emitterToRemove"]} as const;
-const S_epic_remove_module = {"properties":{"moduleToRemove":{"type":"object"}},"required":["moduleToRemove"]} as const;
-const S_epic_remove_renderer = {"properties":{"rendererToRemove":{"type":"object"}},"required":["rendererToRemove"]} as const;
-const S_epic_remove_set_parameter_entry = {"properties":{"moduleRef":{"type":"object"},"parameterName":{"type":"string"}},"required":["moduleRef","parameterName"]} as const;
-const S_epic_remove_user_variables = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"variablesToRemove":{"type":"array"}},"required":["system","variablesToRemove"]} as const;
-const S_epic_set_emitter_data = {"properties":{"emitter":{"type":"object"},"emitterData":{"type":"object"}},"required":["emitter","emitterData"]} as const;
-const S_epic_set_module_enabled = {"properties":{"moduleRef":{"type":"object"},"bEnabled":{"type":"boolean"}},"required":["moduleRef","bEnabled"]} as const;
-const S_epic_set_renderer_data = {"properties":{"renderer":{"type":"object"},"rendererData":{"type":"object"}},"required":["renderer","rendererData"]} as const;
-const S_epic_set_stack_input_data = {"properties":{"stackInputRef":{"type":"object"},"inputData":{"type":"object"}},"required":["stackInputRef","inputData"]} as const;
+const S_epic_get_variable = {"properties":{"component":{"type":"object","properties":{"refPath":{}}},"var":{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}}},"required":["component","var"]} as const;
+const S_epic_remove_emitter = {"properties":{"emitterToRemove":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["emitterToRemove"]} as const;
+const S_epic_remove_module = {"properties":{"moduleToRemove":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["moduleToRemove"]} as const;
+const S_epic_remove_renderer = {"properties":{"rendererToRemove":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}}},"required":["rendererToRemove"]} as const;
+const S_epic_remove_set_parameter_entry = {"properties":{"moduleRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"parameterName":{"type":"string"}},"required":["moduleRef","parameterName"]} as const;
+const S_epic_remove_user_variables = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"variablesToRemove":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}}}},"required":["system","variablesToRemove"]} as const;
+const S_epic_set_emitter_data = {"properties":{"emitter":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"emitterData":{"type":"object","properties":{"propertyValues":{"type":"string"}}}},"required":["emitter","emitterData"]} as const;
+const S_epic_set_module_enabled = {"properties":{"moduleRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"bEnabled":{"type":"boolean"}},"required":["moduleRef","bEnabled"]} as const;
+const S_epic_set_renderer_data = {"properties":{"renderer":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"rendererData":{"type":"object","properties":{"propertyValues":{"type":"string"}}}},"required":["renderer","rendererData"]} as const;
+const S_epic_set_stack_input_data = {"properties":{"stackInputRef":{"type":"object","properties":{"system":{"type":"object","properties":{"refPath":{}}},"emitterName":{"type":"string"},"scriptName":{"type":"string"},"moduleName":{"type":"string"},"rendererIndex":{"type":"integer"},"inputNameStack":{"type":"array","items":{"type":"string"}}}},"inputData":{"type":"object","properties":{"struct":{"type":"object","properties":{"refPath":{}}},"value":{}}}},"required":["stackInputRef","inputData"]} as const;
 const S_epic_set_system = {"properties":{"niagaraComponent":{"type":"object","properties":{"refPath":{}}},"system":{"type":"object","properties":{"refPath":{}}},"bResetExistingOverrideParameters":{"type":"boolean"}},"required":["niagaraComponent","system","bResetExistingOverrideParameters"]} as const;
-const S_epic_set_system_data = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"systemData":{"type":"object"}},"required":["system","systemData"]} as const;
-const S_epic_set_variable = {"properties":{"component":{"type":"object","properties":{"refPath":{}}},"variable":{"type":"object"}},"required":["component","variable"]} as const;
+const S_epic_set_system_data = {"properties":{"system":{"type":"object","properties":{"refPath":{}}},"systemData":{"type":"object","properties":{"propertyValues":{"type":"string"}}}},"required":["system","systemData"]} as const;
+const S_epic_set_variable = {"properties":{"component":{"type":"object","properties":{"refPath":{}}},"variable":{"type":"object","properties":{"value":{"type":"object","properties":{"struct":{"type":"object","properties":{"refPath":{}}},"value":{}}},"name":{"type":"string"},"type":{"type":"object","properties":{"classStructOrEnum":{"type":"object","properties":{"refPath":{}}}}}}}},"required":["component","variable"]} as const;
 const S_epic_uenum_info = {"properties":{"enum":{"type":"object","properties":{"refPath":{}}}},"required":["enum"]} as const;
 
 /** 56 wrapped engine tools routed to the `niagara` category. */
@@ -362,51 +362,51 @@ export const schema: Record<string, z.ZodType> = {
   bIncludeDeprecated: z.boolean().optional().describe("If false (default usage), assets whose exposed version has bDeprecated=true are excluded. Pass true only when the caller explicitly wants to surface deprecated…"),
   bRecursive: z.boolean().optional().describe("Whether to search subfolders. Ignored when FolderPath is empty (whole-project scan is always exhaustive)."),
   bResetExistingOverrideParameters: z.boolean().optional().describe("If true, reset all user variables to system defaults; if false, preserve matching overrides"),
-  component: z.union([z.string(), z.record(z.unknown())]).optional().describe("The Niagara Component with configured properties and overrides to preserve"),
-  dataInterfaceClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The data interface class to get the schema for"),
-  dynamicInputAsset: z.union([z.string(), z.record(z.unknown())]).optional().describe("The dynamic input script asset to get the schema for"),
-  dynamicInputReference: z.record(z.unknown()).optional().describe("Reference to the dynamic input to get the schema for"),
-  emitter: z.record(z.unknown()).optional().describe("Reference to the emitter to modify"),
-  emitterData: z.record(z.unknown()).optional().describe("Data structure containing the property values to set"),
+  component: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The Niagara Component with configured properties and overrides to preserve"),
+  dataInterfaceClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The data interface class to get the schema for"),
+  dynamicInputAsset: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The dynamic input script asset to get the schema for"),
+  dynamicInputReference: z.record(z.string(), z.unknown()).optional().describe("Reference to the dynamic input to get the schema for"),
+  emitter: z.record(z.string(), z.unknown()).optional().describe("Reference to the emitter to modify"),
+  emitterData: z.record(z.string(), z.unknown()).optional().describe("Data structure containing the property values to set"),
   emitterName: z.string().optional().describe("Name for the new emitter instance"),
-  emitterRef: z.record(z.unknown()).optional().describe("Reference to the emitter to retrieve data from"),
-  emitterToRemove: z.record(z.unknown()).optional().describe("Reference to the emitter to remove from the system"),
-  entry: z.record(z.unknown()).optional().describe("The parameter to add (variable name, type, and optional default value string)"),
-  enum: z.union([z.string(), z.record(z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
+  emitterRef: z.record(z.string(), z.unknown()).optional().describe("Reference to the emitter to retrieve data from"),
+  emitterToRemove: z.record(z.string(), z.unknown()).optional().describe("Reference to the emitter to remove from the system"),
+  entry: z.record(z.string(), z.unknown()).optional().describe("The parameter to add (variable name, type, and optional default value string)"),
+  enum: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Represents a reference to a UObject or UClass."),
   fixId: z.string().optional().describe("FixId from a prior FNiagaraExt_StackIssueFix."),
   folderPath: z.string().optional().describe("The folder to search within. Pass an empty string to search the entire project."),
-  inputData: z.record(z.unknown()).optional().describe("The new value and configuration to apply to the input"),
-  inputReference: z.record(z.unknown()).optional().describe("Reference to the stack input to get the schema for"),
+  inputData: z.record(z.string(), z.unknown()).optional().describe("The new value and configuration to apply to the input"),
+  inputReference: z.record(z.string(), z.unknown()).optional().describe("Reference to the stack input to get the schema for"),
   issueId: z.string().optional().describe("IssueId from a prior FNiagaraExt_StackIssue."),
-  moduleAsset: z.union([z.string(), z.record(z.unknown())]).optional().describe("The module script asset to add to the stack"),
-  moduleLocationRef: z.record(z.unknown()).optional().describe("Reference specifying where to add the module"),
-  moduleRef: z.record(z.unknown()).optional().describe("Reference to the existing SetParameters module"),
-  moduleReference: z.record(z.unknown()).optional().describe("Reference to the module to get the schema for"),
-  moduleToRemove: z.record(z.unknown()).optional().describe("Reference to the module to remove from the stack"),
+  moduleAsset: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The module script asset to add to the stack"),
+  moduleLocationRef: z.record(z.string(), z.unknown()).optional().describe("Reference specifying where to add the module"),
+  moduleRef: z.record(z.string(), z.unknown()).optional().describe("Reference to the existing SetParameters module"),
+  moduleReference: z.record(z.string(), z.unknown()).optional().describe("Reference to the module to get the schema for"),
+  moduleToRemove: z.record(z.string(), z.unknown()).optional().describe("Reference to the module to remove from the stack"),
   moduleUsageBitmask: z.number().optional().describe("If non-zero, restricts results to Module scripts whose ModuleUsageBitmask shares at least one bit with this argument (any-match). Non-Module scripts are exclud…"),
   name: z.string().optional().describe("If non-empty, only return assets whose name contains this substring (case-insensitive)."),
   newAssetPath: z.string().optional().describe("Full path for the new Blueprint asset (prefer same directory as System)"),
-  newRendererLocation: z.record(z.unknown()).optional().describe("Reference specifying which emitter to add the renderer to"),
-  niagaraComponent: z.union([z.string(), z.record(z.unknown())]).optional().describe("The Niagara component to set the system on"),
+  newRendererLocation: z.record(z.string(), z.unknown()).optional().describe("Reference specifying which emitter to add the renderer to"),
+  niagaraComponent: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The Niagara component to set the system on"),
   objectPath: z.string().optional().describe("Full object path of the script (e.g. \"/Niagara/Modules/Spawn/Initialize Particle.Initialize Particle\")."),
   parameterName: z.string().optional().describe("Name of the parameter to remove"),
   parameters: z.array(z.unknown()).optional().describe("Array of parameter entries, each with a variable (name + type) and an optional default value string"),
-  parentClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The parent Actor class for the Blueprint (e.g., AActor)"),
-  renderer: z.record(z.unknown()).optional().describe("Reference to the renderer to modify"),
-  rendererClass: z.union([z.string(), z.record(z.unknown())]).optional().describe("The class of renderer to create (e.g., UNiagaraSpriteRendererProperties)"),
-  rendererData: z.record(z.unknown()).optional().describe("Data structure containing the property values to set"),
-  rendererRef: z.record(z.unknown()).optional().describe("Reference to the renderer to retrieve data from"),
-  rendererToRemove: z.record(z.unknown()).optional().describe("Reference to the renderer to remove"),
-  scriptRef: z.record(z.unknown()).optional().describe("Reference to the script stack"),
-  stackInputRef: z.record(z.unknown()).optional().describe("Reference to the dynamic input to traverse"),
-  system: z.union([z.string(), z.record(z.unknown())]).optional().describe("The Niagara System to wrap in the Blueprint"),
-  systemData: z.record(z.unknown()).optional().describe("Data structure containing the property values to set"),
-  templateEmitter: z.union([z.string(), z.record(z.unknown())]).optional().describe("The emitter asset to use as a template for the new emitter"),
-  templateSystem: z.union([z.string(), z.record(z.unknown())]).optional().describe("Template system to base the new system on (required)"),
-  type: z.record(z.unknown()).optional().describe("The Niagara type definition to find compatible dynamic inputs for"),
+  parentClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The parent Actor class for the Blueprint (e.g., AActor)"),
+  renderer: z.record(z.string(), z.unknown()).optional().describe("Reference to the renderer to modify"),
+  rendererClass: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The class of renderer to create (e.g., UNiagaraSpriteRendererProperties)"),
+  rendererData: z.record(z.string(), z.unknown()).optional().describe("Data structure containing the property values to set"),
+  rendererRef: z.record(z.string(), z.unknown()).optional().describe("Reference to the renderer to retrieve data from"),
+  rendererToRemove: z.record(z.string(), z.unknown()).optional().describe("Reference to the renderer to remove"),
+  scriptRef: z.record(z.string(), z.unknown()).optional().describe("Reference to the script stack"),
+  stackInputRef: z.record(z.string(), z.unknown()).optional().describe("Reference to the dynamic input to traverse"),
+  system: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The Niagara System to wrap in the Blueprint"),
+  systemData: z.record(z.string(), z.unknown()).optional().describe("Data structure containing the property values to set"),
+  templateEmitter: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("The emitter asset to use as a template for the new emitter"),
+  templateSystem: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe("Template system to base the new system on (required)"),
+  type: z.record(z.string(), z.unknown()).optional().describe("The Niagara type definition to find compatible dynamic inputs for"),
   usages: z.array(z.unknown()).optional().describe("If non-empty, only return assets whose Usage matches one of the listed values. Empty array = all usages allowed."),
-  var: z.record(z.unknown()).optional().describe("The variable definition (name and type) to look up"),
-  variable: z.record(z.unknown()).optional().describe("The variable instance containing the name and new value to set"),
+  var: z.record(z.string(), z.unknown()).optional().describe("The variable definition (name and type) to look up"),
+  variable: z.record(z.string(), z.unknown()).optional().describe("The variable instance containing the name and new value to set"),
   variablesToAdd: z.array(z.unknown()).optional().describe("Array of user variables to add or update"),
   variablesToRemove: z.array(z.unknown()).optional().describe("Array of variable definitions identifying which variables to remove"),
   visibilities: z.array(z.unknown()).optional().describe("If non-empty, only return assets whose LibraryVisibility matches one of the listed values. Empty array defaults to {Library} (the editor's \"Exposed\") - explici…"),
