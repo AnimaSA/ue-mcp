@@ -20,18 +20,16 @@
  *   - A shipped skill told agents there were 19 category tools. There are 24.
  *
  * Every one of those passed CI, because CI had nothing that looked. The
- * generator can restamp them all (`npm run generate:metadata`), but a
- * generator only helps if someone runs it, and the failure mode is precisely
- * that nobody did. So this fails the build instead.
- *
- * When this test fails the fix is almost always `npm run generate:metadata`,
- * then commit what it changed. The message says so.
+ * generators can restamp them all (`npm run generate`), but a generator only
+ * helps if someone runs it, and the failure mode is precisely that nobody did.
+ * So this fails the build instead.
  */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ALL_TOOLS } from "../../src/tools.js";
+import { markerFiles } from "../../scripts/lib/tool-counts.js";
 
 const repo = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (rel: string): string => fs.readFileSync(path.join(repo, rel), "utf8");
@@ -52,21 +50,23 @@ function readUplugin(): { path: string; json: any } {
   return { path: hit, json: JSON.parse(fs.readFileSync(path.join(dir, hit), "utf8")) };
 }
 
-const REGENERATE = "Run `npm run generate:metadata` and commit what it changes.";
+const REGENERATE = "Run `npm run generate` and commit what it changes.";
 
 const pkg = readJson("package.json");
 
 /** The live surface, which is what every count is supposed to describe. */
 const counts = (() => {
   let actions = 0;
-  let bridgeActions = 0;
+  // Distinct bridge methods: every wrapped Epic tool dispatches to one handler.
+  const bridgeMethods = new Set<string>();
   for (const tool of ALL_TOOLS) {
     for (const spec of Object.values(tool.actions)) {
       actions += 1;
-      if ((spec as { bridge?: string }).bridge) bridgeActions += 1;
+      const bridge = (spec as { bridge?: string }).bridge;
+      if (bridge) bridgeMethods.add(bridge);
     }
   }
-  return { tools: ALL_TOOLS.length, actions, bridgeActions };
+  return { tools: ALL_TOOLS.length, actions, bridgeActions: bridgeMethods.size };
 })();
 
 describe("one product, one version", () => {
@@ -78,6 +78,21 @@ describe("one product, one version", () => {
         + `${pkg.version}. The tarball carries the plugin source, so a user compiles THIS `
         + `descriptor out of THAT package: they must agree. ${REGENERATE}`,
     ).toBe(pkg.version);
+  });
+
+  it("describes the same server and version to the MCP registry as package.json", () => {
+    // The registry verifies ownership by matching `mcpName` in the PUBLISHED
+    // package.json against server.json's `name`, and refuses a version npm
+    // does not have, so a stale server.json cannot be published at all.
+    const server = readJson("server.json");
+    expect(server.name, "server.json name must equal package.json mcpName").toBe(pkg.mcpName);
+    expect(server.version, `server.json version is stale. ${REGENERATE}`).toBe(pkg.version);
+    expect(server.description, `server.json description is stale. ${REGENERATE}`).toBe(pkg.description);
+    expect(server.description.length, "the registry caps description at 100 characters").toBeLessThanOrEqual(100);
+    const npm = (server.packages ?? []).find((p: any) => p.registryType === "npm");
+    expect(npm?.identifier).toBe(pkg.name);
+    expect(npm?.version, `server.json package version is stale. ${REGENERATE}`).toBe(pkg.version);
+    expect(npm?.transport?.type).toBe("stdio");
   });
 
   it("reports the package version to MCP clients rather than a literal", () => {
@@ -97,20 +112,9 @@ describe("one product, one version", () => {
 });
 
 describe("one surface, one count", () => {
-  const stampedFiles = [
-    "CLAUDE.md",
-    "README.md",
-    "docs/index.md",
-    "docs/architecture.md",
-    "docs/configuration.md",
-    "docs/development.md",
-    "docs/flows.md",
-    "docs/tool-reference.md",
-  ];
-
   it("has no stale count marker in any file that carries one", () => {
     const stale: string[] = [];
-    for (const rel of stampedFiles) {
+    for (const rel of markerFiles()) {
       const text = read(rel);
       const pairs: Array<[RegExp, number]> = [
         [/<!--\s*count:tools\s*-->([^<]*)<!--\s*\/count\s*-->/g, counts.tools],
@@ -142,7 +146,7 @@ describe("one surface, one count", () => {
     // context, and no generator touched it, so it told agents 19 for a long
     // time. Anything that states a tool count in prose has to be right.
     const offenders: string[] = [];
-    for (const rel of ["skills/ue-mcp-workflow/SKILL.md", "CLAUDE.md", "README.md"]) {
+    for (const rel of ["skills/ue-mcp-workflow/SKILL.md", ".agents/README.md", "README.md"]) {
       for (const m of read(rel).matchAll(/(\d+)\s+category tools/g)) {
         if (parseInt(m[1], 10) !== counts.tools) {
           offenders.push(`${rel}: says ${m[1]} category tools, there are ${counts.tools}`);

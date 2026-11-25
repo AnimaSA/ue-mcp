@@ -11,6 +11,8 @@
 #include "UObject/GCObjectScopeGuard.h"
 #include "HandlerFunctionCall.h"
 #include "HandlerJsonProperty.h"
+#include "Handlers/PIE/PIEClientUI.h"
+#include "HandlerPlaySession.h"
 #include "JsonSerializer.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
@@ -246,6 +248,10 @@ static TSharedPtr<FJsonValue> MCPRunPieControl(
 	{
 		bool bIsPlaying = (GEditor->PlayWorld != nullptr);
 		Result->SetBoolField(TEXT("isPlaying"), bIsPlaying);
+		// What a client resyncing its view of the session needs beside
+		// isPlaying, the same facts the notifications/pie frames carry.
+		Result->SetBoolField(TEXT("isSimulating"), bIsPlaying && GEditor->bIsSimulatingInEditor);
+		Result->SetBoolField(TEXT("isPaused"), bIsPlaying && GEditor->PlayWorld->bDebugPauseExecution);
 		Result->SetStringField(TEXT("action"), Action);
 		// action=status only reads. Stated rather than left blank, because the
 		// same handler mutates under the other two actions.
@@ -407,14 +413,23 @@ static TSharedPtr<FJsonValue> MCPRunPieControl(
 			RestoreIgnoreBlueprintErrorsState();
 		}
 
-		FRequestPlaySessionParams SessionParams;
+		bool bLaunchedStandalone = false;
 		if (bVRPreview)
 		{
+			// VR Preview is its own in-process destination, independent of the
+			// editor's play mode, so it bypasses MCPPlaySession::Request.
+			FRequestPlaySessionParams SessionParams;
 			SessionParams.SessionDestination = EPlaySessionDestinationType::InProcess;
 			SessionParams.WorldType = EPlaySessionWorldType::PlayInEditor;
 			SessionParams.SessionPreviewTypeOverride = EPlaySessionPreviewType::VRPreview;
+			GEditor->RequestPlaySession(SessionParams);
 		}
-		GEditor->RequestPlaySession(SessionParams);
+		else
+		{
+			const MCPPlaySession::FLaunch Launch = MCPPlaySession::Request(/*bNeedsEditorWorld=*/false);
+			MCPPlaySession::WriteLaunch(Launch, Result);
+			bLaunchedStandalone = Launch.Used == EMCPPlayMode::Standalone;
+		}
 		Result->SetStringField(TEXT("action"), Action);
 		Result->SetBoolField(TEXT("vrPreviewRequested"), bVRPreview);
 		// A REQUEST: UEditorEngine::RequestPlaySession stores the params to be
@@ -426,6 +441,11 @@ static TSharedPtr<FJsonValue> MCPRunPieControl(
 		Result->SetBoolField(TEXT("playSessionRequested"), true);
 		Result->SetStringField(TEXT("startNote"),
 			TEXT("The play session is queued and begins on a later editor tick. Poll pie_control(pieAction=status) until isPlaying is true before doing anything that needs the PIE world."));
+		if (bLaunchedStandalone)
+		{
+			Result->SetStringField(TEXT("startNote"),
+				TEXT("The editor plays standalone, so the game launches as a separate process with no PIE world in this editor and isPlaying stays false. configure_pie(playMode=viewport) plays inside the editor."));
+		}
 
 		// The deferred request can be canceled with pie_control(pieAction=stop)
 		// before the next editor tick.
@@ -1401,21 +1421,62 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetPiePawn(const TSharedPtr<FJsonObject>
 {
 	// Read before PIE is checked, so the parameter counts either way (#1057).
 	const int32 PlayerIndex = OptionalInt(Params, TEXT("playerIndex"), 0);
+	int32 PieInstance = INDEX_NONE;
+	double RawInstance = 0.0;
+	if (TryGetNumberParam(Params, TEXT("pieInstance"), RawInstance))
+	{
+		PieInstance = FMath::RoundToInt(RawInstance);
+	}
 
 	if (!GEditor) return MCPError(TEXT("Editor not available"));
 
-	FWorldContext* PieCtx = GEditor->GetPIEWorldContext();
-	UWorld* PieWorld = PieCtx ? PieCtx->World() : nullptr;
+	UWorld* PieWorld = nullptr;
+	if (PieInstance != INDEX_NONE)
+	{
+		PieWorld = GetPIEWorldByInstance(PieInstance);
+		if (!PieWorld)
+		{
+			return MCPError(FString::Printf(TEXT("No PIE instance %d - see list_pie_instances"), PieInstance));
+		}
+	}
+	else
+	{
+		FWorldContext* PieCtx = GEditor->GetPIEWorldContext();
+		PieWorld = PieCtx ? PieCtx->World() : nullptr;
+		// A dedicated server's controllers are the clients' server-side copies,
+		// not a player of its own, so default to the first client world (#1657).
+		if (PieWorld && PieWorld->GetNetMode() == NM_DedicatedServer)
+		{
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+			{
+				UWorld* W = Ctx.World();
+				if (Ctx.WorldType == EWorldType::PIE && W && W->GetNetMode() != NM_DedicatedServer
+					&& W->GetGameInstance() && W->GetGameInstance()->GetFirstGamePlayer())
+				{
+					PieWorld = W;
+					break;
+				}
+			}
+		}
+	}
 	if (!PieWorld)
 	{
 		return MCPError(TEXT("PIE not running - start PIE before resolving the player pawn"));
 	}
+	const FWorldContext* ResolvedCtx = GEngine->GetWorldContextFromWorld(PieWorld);
+	const int32 ResolvedInstance = ResolvedCtx ? ResolvedCtx->PIEInstance : INDEX_NONE;
 
 	APlayerController* PC = UGameplayStatics::GetPlayerController(PieWorld, PlayerIndex);
 	APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-	if (!Pawn) return MCPError(FString::Printf(TEXT("No controlled pawn for player index %d"), PlayerIndex));
+	if (!Pawn)
+	{
+		return MCPError(FString::Printf(TEXT("No controlled pawn for player index %d in PIE instance %d (%s)"),
+			PlayerIndex, ResolvedInstance, *DescribePIENetMode(PieWorld)));
+	}
 
 	auto Result = MCPSuccess();
+	Result->SetNumberField(TEXT("pieInstance"), ResolvedInstance);
+	Result->SetStringField(TEXT("netMode"), DescribePIENetMode(PieWorld));
 	Result->SetStringField(TEXT("actorLabel"), Pawn->GetActorLabel());
 	Result->SetStringField(TEXT("actorName"), Pawn->GetName());
 	Result->SetStringField(TEXT("class"), Pawn->GetClass()->GetPathName());
@@ -1432,6 +1493,11 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetPiePawn(const TSharedPtr<FJsonObject>
 	RotO->SetNumberField(TEXT("yaw"), R.Yaw);
 	RotO->SetNumberField(TEXT("roll"), R.Roll);
 	Result->SetObjectField(TEXT("rotation"), RotO);
+	// The controller's view and the map the pawn is in now, so a check after a level change reads both (#1565).
+	Result->SetObjectField(TEXT("controlRotation"), MCPRotatorToJsonObject(PC->GetControlRotation()));
+	Result->SetObjectField(TEXT("velocity"), MCPVec3ToJsonObject(Pawn->GetVelocity()));
+	Result->SetStringField(TEXT("map"), UWorld::RemovePIEPrefix(PieWorld->GetOutermost()->GetName()));
+	Result->SetStringField(TEXT("worldPath"), PieWorld->GetPathName());
 	return MCPResult(Result);
 }
 
@@ -1539,6 +1605,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::InvokeFunction(const TSharedPtr<FJsonObj
 
 	UFunction* Func = CallTarget->FindFunction(FName(*FunctionName));
 	if (!Func) return MCPError(FString::Printf(TEXT("Function '%s' not found on %s"), *FunctionName, *CallTarget->GetClass()->GetName()));
+	if (auto Err = MCPRejectUnknownFunctionArgs(Func, ArgsMap)) return Err;
 
 	TArray<uint8> ParamBuf;
 	ParamBuf.SetNumZeroed(Func->ParmsSize);
@@ -1831,6 +1898,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::InvokeStaticFunction(const TSharedPtr<FJ
 
 	UFunction* Func = LibClass->FindFunctionByName(FName(*FunctionName));
 	if (!Func) return MCPError(FString::Printf(TEXT("Static function '%s' not found on %s"), *FunctionName, *LibClass->GetName()));
+	if (auto Err = MCPRejectUnknownFunctionArgs(Func, ArgsMap)) return Err;
 
 	TArray<uint8> ParamBuf;
 	ParamBuf.SetNumZeroed(Func->ParmsSize);
@@ -1958,8 +2026,20 @@ TSharedPtr<FJsonValue> FEditorHandlers::InvokeStaticFunction(const TSharedPtr<FJ
 		}
 	}
 
+	// #1490: the call may replace the world (a level load run through Python),
+	// and the old one is then collected. Keep only a weak handle and its path;
+	// a strong guard would trip the world-leak check on map change.
+	const TWeakObjectPtr<UWorld> WorldBefore(World);
+	const FString WorldPathBefore = World->GetPathName();
+	World = nullptr;
+
 	FGCObjectScopeGuard CDOGuard(CDO);
 	CDO->ProcessEvent(Func, ParamBuf.GetData());
+
+	// Re-resolve for the reply. A weak handle compares by object index and
+	// serial, so a new world allocated at the old address still reads as replaced.
+	UWorld* WorldAfter = ResolveWorldFromParams(Params, *WorldScope);
+	const bool bWorldReplaced = !WorldBefore.IsValid() || WorldBefore.Get() != WorldAfter;
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("className"), LibClass->GetName());
@@ -1967,9 +2047,16 @@ TSharedPtr<FJsonValue> FEditorHandlers::InvokeStaticFunction(const TSharedPtr<FJ
 	// #971: say which world the call actually ran against and which parameter
 	// carried it. "subsystem unavailable" from a static that looks a
 	// GameInstance subsystem up off its context is unreadable without this.
-	Result->SetStringField(TEXT("world"), WorldLabel);
-	Result->SetStringField(TEXT("worldPath"), World->GetPathName());
-	Result->SetStringField(TEXT("netMode"), DescribePIENetMode(World));
+	Result->SetStringField(TEXT("world"), WorldAfter
+		? (WorldAfter->IsPlayInEditor() ? TEXT("PIE") : TEXT("editor"))
+		: WorldLabel);
+	Result->SetStringField(TEXT("worldPath"), WorldAfter ? WorldAfter->GetPathName() : FString());
+	Result->SetStringField(TEXT("netMode"), WorldAfter ? DescribePIENetMode(WorldAfter) : FString());
+	Result->SetBoolField(TEXT("worldReplaced"), bWorldReplaced);
+	if (bWorldReplaced)
+	{
+		Result->SetStringField(TEXT("previousWorldPath"), WorldPathBefore);
+	}
 	if (!FilledWcParam.IsEmpty())
 	{
 		Result->SetStringField(TEXT("worldContextParam"), FilledWcParam);
@@ -2036,6 +2123,8 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	FIntPoint PrevNewWindowPosition = FIntPoint::ZeroValue;
 	GetIntPointPropOn(Settings, TEXT("NewWindowPosition"), PrevNewWindowPosition);
 	const bool bPrevCenterNewWindow = GetBoolPropOn(Settings, TEXT("CenterNewWindow"), true);
+	// #1526: where every PIE launch lands, the Play button included.
+	const EMCPPlayMode PrevPlayMode = MCPPlaySession::EditorPlayMode();
 
 	int32 ClientW = 0, ClientH = 0;
 	const bool bHasClientW = TryGetNumberParam(Params, TEXT("clientWindowWidth"), ClientW);
@@ -2148,10 +2237,21 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 		SetBoolPropOn(Settings, TEXT("CenterNewWindow"), bCenterNewWindow);
 		bAny = true;
 	}
+	FString PlayModeName;
+	if (TryGetStringParam(Params, TEXT("playMode"), PlayModeName) && !PlayModeName.IsEmpty())
+	{
+		EMCPPlayMode Mode = EMCPPlayMode::Viewport;
+		if (!MCPPlaySession::ParsePlayMode(PlayModeName, Mode))
+		{
+			return MCPError(FString::Printf(TEXT("Unknown playMode '%s'. Use viewport | new_window | standalone."), *PlayModeName));
+		}
+		MCPPlaySession::SetEditorPlayMode(Mode);
+		bAny = true;
+	}
 
 	if (!bAny)
 	{
-		return MCPError(TEXT("Nothing to configure - provide numClients / netMode / runUnderOneProcess / launchSeparateServer / newWindowWidth / newWindowHeight / clientWindowWidth / clientWindowHeight / newWindowPosition / centerNewWindow / hmdForPrimaryProcessOnly / primaryPIEClientIndex"));
+		return MCPError(TEXT("Nothing to configure - provide numClients / netMode / runUnderOneProcess / launchSeparateServer / newWindowWidth / newWindowHeight / clientWindowWidth / clientWindowHeight / newWindowPosition / centerNewWindow / playMode / hmdForPrimaryProcessOnly / primaryPIEClientIndex"));
 	}
 
 	Settings->SaveConfig();
@@ -2172,6 +2272,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	Result->SetNumberField(TEXT("clientWindowHeight"), GetIntPropOn(Settings, TEXT("ClientWindowHeight"), 0));
 	Result->SetObjectField(TEXT("newWindowPosition"), IntPointToJson(NewWindowPosition));
 	Result->SetBoolField(TEXT("centerNewWindow"), GetBoolPropOn(Settings, TEXT("CenterNewWindow"), true));
+	Result->SetStringField(TEXT("playMode"), MCPPlaySession::PlayModeName(MCPPlaySession::EditorPlayMode()));
 
 	Result->SetNumberField(TEXT("previousNumClients"), PrevNumClients);
 	Result->SetStringField(TEXT("previousNetMode"), PrevNetMode);
@@ -2185,6 +2286,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	Result->SetNumberField(TEXT("previousClientWindowHeight"), PrevClientWindowHeight);
 	Result->SetObjectField(TEXT("previousNewWindowPosition"), IntPointToJson(PrevNewWindowPosition));
 	Result->SetBoolField(TEXT("previousCenterNewWindow"), bPrevCenterNewWindow);
+	Result->SetStringField(TEXT("previousPlayMode"), MCPPlaySession::PlayModeName(PrevPlayMode));
 	const bool bChanged =
 		GetIntPropOn(Settings, TEXT("PlayNumberOfClients"), 1) != PrevNumClients
 		|| PrevNetMode != NetModeNameFromValue(GetEnumPropOn(Settings, TEXT("PlayNetMode")))
@@ -2197,7 +2299,8 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 		|| GetIntPropOn(Settings, TEXT("ClientWindowWidth"), 0) != PrevClientWindowWidth
 		|| GetIntPropOn(Settings, TEXT("ClientWindowHeight"), 0) != PrevClientWindowHeight
 		|| NewWindowPosition != PrevNewWindowPosition
-		|| GetBoolPropOn(Settings, TEXT("CenterNewWindow"), true) != bPrevCenterNewWindow;
+		|| GetBoolPropOn(Settings, TEXT("CenterNewWindow"), true) != bPrevCenterNewWindow
+		|| MCPPlaySession::EditorPlayMode() != PrevPlayMode;
 	Result->SetBoolField(TEXT("changed"), bChanged);
 
 	// Self-inverse: the same handler with every field's previous value. The
@@ -2216,6 +2319,7 @@ TSharedPtr<FJsonValue> FEditorHandlers::ConfigurePie(const TSharedPtr<FJsonObjec
 	if (PrevClientWindowHeight > 0) Payload->SetNumberField(TEXT("clientWindowHeight"), PrevClientWindowHeight);
 	Payload->SetObjectField(TEXT("newWindowPosition"), IntPointToJson(PrevNewWindowPosition));
 	Payload->SetBoolField(TEXT("centerNewWindow"), bPrevCenterNewWindow);
+	Payload->SetStringField(TEXT("playMode"), MCPPlaySession::PlayModeName(PrevPlayMode));
 	MCPSetRollback(Result, TEXT("configure_pie"), Payload);
 	// This handler ignores a non-positive numClients / newWindowWidth /
 	// newWindowHeight / clientWindowWidth / clientWindowHeight and a negative
@@ -2478,10 +2582,27 @@ TSharedPtr<FJsonValue> FEditorHandlers::PoseDebugCamera(const TSharedPtr<FJsonOb
 // game viewport) so injected/simulated input reaches the pawn.
 TSharedPtr<FJsonValue> FEditorHandlers::StageGameInput(const TSharedPtr<FJsonObject>& Params)
 {
-	FWorldContext* PieCtx = GEditor ? GEditor->GetPIEWorldContext() : nullptr;
-	UWorld* World = PieCtx ? PieCtx->World() : nullptr;
-	if (!World) return MCPError(TEXT("PIE not running"));
-	APlayerController* PC = World->GetFirstPlayerController();
+	// The player whose input mode is set: the PIE instance named, else the editor's own player, never the first
+	// world context, which is the server on a dedicated session (#2018).
+	const int32 PIEInstance = OptionalInt(Params, TEXT("pieInstance"), INDEX_NONE);
+	MCPPIE::PIEClientUI::FUIPlayer Player;
+	FString ResolveError;
+	const bool bResolved = MCPPIE::PIEClientUI::Resolve(PIEInstance, 0, Player, ResolveError);
+	if (!bResolved && PIEInstance != INDEX_NONE) return MCPError(ResolveError);
+	UWorld* World = nullptr;
+	APlayerController* PC = nullptr;
+	if (bResolved)
+	{
+		World = Player.World;
+		PC = Player.PlayerController;
+	}
+	else
+	{
+		FWorldContext* PieCtx = GEditor ? GEditor->GetPIEWorldContext() : nullptr;
+		World = PieCtx ? PieCtx->World() : nullptr;
+		if (!World) return MCPError(TEXT("PIE not running"));
+		PC = World->GetFirstPlayerController();
+	}
 	if (!PC) return MCPError(TEXT("No PIE player controller"));
 
 	const bool bPreviousShowMouseCursor = PC->bShowMouseCursor != 0;
@@ -2506,6 +2627,11 @@ TSharedPtr<FJsonValue> FEditorHandlers::StageGameInput(const TSharedPtr<FJsonObj
 
 	auto Result = MCPSuccess();
 	Result->SetStringField(TEXT("inputMode"), Mode);
+	if (bResolved)
+	{
+		Result->SetNumberField(TEXT("pieInstance"), Player.PIEInstance);
+		Result->SetStringField(TEXT("target"), Player.Description);
+	}
 	Result->SetBoolField(TEXT("showMouseCursor"), bShowCursor);
 	Result->SetBoolField(TEXT("previousShowMouseCursor"), bPreviousShowMouseCursor);
 	// Half the write is comparable and half is not: the cursor flag is readable,
@@ -2545,5 +2671,6 @@ TSharedPtr<FJsonValue> FEditorHandlers::GetPieConfig(const TSharedPtr<FJsonObjec
 	GetIntPointPropOn(Settings, TEXT("NewWindowPosition"), NewWindowPosition);
 	Result->SetObjectField(TEXT("newWindowPosition"), IntPointToJson(NewWindowPosition));
 	Result->SetBoolField(TEXT("centerNewWindow"), GetBoolPropOn(Settings, TEXT("CenterNewWindow"), true));
+	Result->SetStringField(TEXT("playMode"), MCPPlaySession::PlayModeName(MCPPlaySession::EditorPlayMode()));
 	return MCPResult(Result);
 }

@@ -1,6 +1,13 @@
+---
+description: "Importing textures and skeletal meshes, inspecting meshes and materials, querying the Asset Registry, and exporting assets for a round trip through a DCC tool."
+---
+
 # Native asset import, inspection and round-trip export
 
 These workflows use the asset and material categories. Paths such as `/Game/Props/T_Normal.T_Normal` are object paths; imports take a disk `filePath` and a content folder `packagePath`.
+
+For inserting nodes into existing material wires and inspecting large graphs,
+see [Material insertion and filtered inspection](material-graph-surgery.md).
 
 ## Texture batches
 
@@ -29,9 +36,13 @@ Every preset sets `flipGreenChannel=false`. No preset changes the LOD group, str
 
 Each item can carry `name`, `packagePath`, `replaceExisting` (default true), `preset`, and `settings`. The supported settings are `compressionSettings`, `lodGroup`, `sRGB`, `neverStream`, `flipGreenChannel`, and `maxTextureSize`. They may also appear directly on the item. Precedence is preset, then `settings`, then direct fields. Compression and LOD names accept the engine prefixes `TC_` and `TEXTUREGROUP_`. Unknown enum names are refused. `maxTextureSize` is an integer from 0 to 32768; 0 leaves size selection to the source and platform settings.
 
-The batch validates all entries before importing any. `dryRun=true` performs this preflight without importing or saving. Import-time failures can still leave a partial batch; inspect each item's `success`, `importedAssets`, `readBack` and `saved`. Saving occurs after settings are applied. Rollback deletes only newly created textures, subject to referencer checks. Replaced source pixels need a backup to restore.
+The batch validates all entries before importing any. `dryRun=true` performs this preflight without importing or saving. Import-time failures can still leave a partial batch; inspect each item's `success`, `importedAssets`, `readBack` and `saved`. Saving occurs after settings are applied.
+
+Each item reports `created`, `existed` and `replacedExisting`, and the result counts them in `createdCount` and `replacedCount`. Before overwriting a texture, the batch copies its saved package to `Saved/UE_MCP/TextureImportBackups`. The rollback writes those packages back and deletes only the textures the call created, subject to referencer checks. A replaced texture that had unsaved changes or had never been saved has no package to restore, so the rollback leaves it as imported and `rollbackNote` names it.
 
 `asset(set_texture_settings)` takes one `assetPath` or 1-500 `assetPaths`, plus the same preset and settings. It preflights every texture before applying. `save` defaults false, leaving the packages dirty; `dryRun` defaults false. Each result includes `previousSettings`, `requestedSettings` and actual `readBack`. Dry-run read-back describes the unchanged asset. Its rollback restores the original settings, using the same save choice.
+
+A texture's sRGB flag and compression decide which sampler type a material node reading it must use, and a node left on the old one stops the material compiling. With `fixSamplers` (default true), every material and material function node that samples a changed texture is set to the sampler type the texture now needs, and `samplerFixes` lists each change; a dry run lists the same changes without making them. The materials reading the textures then recompile once for the whole batch, together with their instances, and `recompiledMaterials` reports each one's `compiled` and `compileErrors`, with `instanceCompileErrors` for an instance that overrides a static switch and fails where its parent does not. A material that still does not compile fails the call. `save=true` also saves the materials whose sampler type changed. An instance that overrides a texture parameter with a changed texture reads it through its parent's node, which other instances share, so it is not edited: `instanceSamplerConflicts` names it and the sampler type it needs. `set_texture_settings_by_type` does the same for its groups and leaves the materials unsaved, as it does the textures.
 
 `asset(get_texture_info)` takes the same single or batch selector. It reports `maxTextureSize`, compression, LOD group, sRGB, streaming, green-channel flipping, dimensions, pixel format and mip count.
 
@@ -60,6 +71,9 @@ Results include every imported asset and `meshes`, whose entries contain bounds,
 
 `asset(get_mesh_info)` summarizes static and skeletal meshes, including `sockets` and `socketCount` with the same details as `asset(list_sockets)`.
 
+For source versus built render geometry, use [static mesh inspection](static-mesh-inspection.md).
+`asset(get_static_mesh_geometry)` captures all standard corner attributes and pages an immutable snapshot, including UV seams, colors and material groups. Set `dumpToFile=true` to export the complete snapshot in one call to a new JSON file.
+
 Assign another skeleton to an existing skeletal mesh with `asset(set_property)`:
 
 ```json
@@ -75,7 +89,7 @@ This assigns the reference; it does not retarget geometry or reconcile bone hier
 
 ## Export for a DCC round-trip
 
-`asset(export)` writes static and skeletal meshes to `.fbx`, DataTables to `json` or `csv`, and MaterialInstance parameters to `.json`: parent lineage, scalar/vector/texture overrides, effective inherited values, layer associations and parameter indexes. `asset(export_texture)` writes a Texture2D to PNG.
+`asset(export)` writes static and skeletal meshes to `.fbx`, DataTables to `json` or `csv`, and MaterialInstance parameters to `.json`: parent lineage, scalar/vector/texture overrides, effective inherited values, layer associations and parameter indexes. `asset(export_texture)` writes a Texture2D to PNG from its source image, and reports that image's width and height, which can differ from the platform size after a size cap.
 
 For example, export `/Game/Props/MI_Prop.MI_Prop` with `outputPath="Saved/Export/MI_Prop.json"` and `format="json"`. Relative paths resolve against the project directory. `replaceExisting` defaults true; false refuses an existing file. `dryRun=true` on `asset(export)` validates the path and asset-specific format rules without writing. Registered exporter availability is checked only when exporting. Results report the output path, class and file size, plus the exported material data in `readBack`. The source asset is unchanged; overwritten disk files need a backup to restore.
 
@@ -124,7 +138,7 @@ Create the material first, then add these nodes. Give each node the listed `name
 | ScaledRoughness | Multiply | RMA R to A, RoughnessScale to B |
 | ScaledMetallic | Multiply | RMA G to A, MetallicScale to B |
 
-For each texture node, call `set_expression_value` with `texturePath`. Set its sampler in a separate call using `propertyName="SamplerType"` and `value="SAMPLERTYPE_Color"`, `"SAMPLERTYPE_Normal"` or `"SAMPLERTYPE_Masks"`. This reflection setter requires the enum identifier, including its prefix. Virtual textures require the corresponding variant, such as `SAMPLERTYPE_VirtualColor`.
+For each texture node, call `set_expression_value` with `texturePath`. The texture is applied as a native property edit, so the engine picks the sampler that matches the texture and the response reports it as `samplerType`; the material is recompiled with its instances, and `shaderState` names any instance left without a shader map. To override the sampler, make a separate call using `propertyName="SamplerType"` and `value="SAMPLERTYPE_Color"`, `"SAMPLERTYPE_Normal"` or `"SAMPLERTYPE_Masks"`. This reflection setter requires the enum identifier, including its prefix. Virtual textures require the corresponding variant, such as `SAMPLERTYPE_VirtualColor`.
 
 Connect ScaledUV to the Coordinates input of all three texture nodes. Connect TintedColor to BaseColor, Normal's RGB output to Normal, ScaledRoughness to Roughness, ScaledMetallic to Metallic, and RMA's B output to AmbientOcclusion. This channel order is RMA; ORM uses a different order. Recompile, then verify using `read_graph` and `list_parameters`.
 
@@ -148,3 +162,23 @@ Create each instance with `parentPath` pointing to the master. Assign textures w
 ```
 
 Read the resolved values with `material(read_instance)`. These mutations save their results and return their own rollback descriptors; they do not offer a combined dry run for the entire graph recipe.
+## Inspect mesh shading
+
+`asset(action="read_mesh_materials", assetPath="/Game/Meshes/SM_Wall")`
+reads StaticMesh and SkeletalMesh slots without saving or rebuilding them.
+Each `slots` row has `index`, `slotName`, `importedName`, `materialPath`,
+`twoSided`, `blendMode`, `shadingModel` and `ditherOpacityMask`. Instance base
+property overrides are resolved from the base material through every parent;
+a stored value whose override flag is disabled does not replace the parent.
+Dither opacity mask is inherited from the base material. Empty slots return
+null shading properties and an empty chain.
+
+`chain` runs from the assigned material to the base. Each level reports
+`path`, `class`, `overrideTwoSided`, `twoSided`, `overrideBlendMode` and
+`blendMode`; values are effective at that level. Enum strings use engine names
+such as `BLEND_Masked` and `MSM_DefaultLit`.
+
+`lods` contains each LOD's `lodIndex` and `sections` with `sectionIndex` and
+`slotIndex`, including material remaps. Pass `lodIndex` to restrict the mapping
+to one LOD; all slots still return. Missing render data yields an empty section
+list. `naniteEnabled` reports the mesh's Nanite setting.

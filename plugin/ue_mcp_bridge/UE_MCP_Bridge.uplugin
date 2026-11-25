@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "1.4.11",
+	"VersionName": "1.4.16-beta.3",
 	"FriendlyName": "UE MCP Bridge",
-	"Description": "C++ WebSocket bridge for UE-MCP, providing 2049+ editor actions over the MCP protocol",
+	"Description": "C++ WebSocket bridge for UE-MCP, providing 1421+ editor actions over the MCP protocol",
 	"Category": "Developer Tools",
 	"CreatedBy": "UE-MCP",
 	"CreatedByURL": "",
@@ -30,6 +30,16 @@
 			"Name": "UE_MCP_Bridge",
 			"Type": "Editor",
 			"LoadingPhase": "PostEngineInit"
+		},
+		{
+			"Name": "UE_MCP_BridgeMVVM",
+			"Type": "Editor",
+			"LoadingPhase": "None"
+		},
+		{
+			"Name": "UE_MCP_BridgeStream",
+			"Type": "Editor",
+			"LoadingPhase": "None"
 		}
 	],
 	"Plugins": [

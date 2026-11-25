@@ -1,6 +1,10 @@
+---
+description: "What ue-mcp is, what its category tools cover, and where to start in these docs."
+---
+
 # UE-MCP
 
-**Unreal Engine Model Context Protocol Server.** It lets AI assistants drive the Unreal Editor through <!-- count:tools -->30<!-- /count --> category tools covering <!-- count:actions -->2119+<!-- /count --> actions.
+**Unreal Engine Model Context Protocol Server.** It lets AI assistants drive the Unreal Editor through <!-- count:tools -->32<!-- /count --> category tools covering <!-- count:actions -->3759+<!-- /count --> actions.
 
 An MCP client (Claude Code, Claude Desktop, Cursor and others) launches `ue-mcp` for your project. By default that process relays to the project's daemon, a background Node.js process that holds the WebSocket connection to the C++ bridge plugin inside the editor. The daemon outlives editor restarts, serves every MCP client of the project, and serves UE-MCP Studio, the in-editor agent.
 
@@ -17,7 +21,7 @@ Some actions read project files directly (config INI files, C++ source, the Cont
 
 ## New here?
 
-Start with **[Getting Started](getting-started.md)**. It assumes no Node.js, MCP or command line experience and ends with your AI placing actors in your level.
+Start with **[Getting Started](getting-started.md)**. It assumes no Node.js, MCP or command line experience and ends with your AI placing actors in your level. On Windows with UE 5.7, 5.8 or 5.9, the recommended install is the [UE-MCP Launcher](https://ue-mcp.com/downloads), which sets up ue-mcp and [Studio](studio.md) together. On macOS and Linux, or to use your own MCP client on any platform, run `npx ue-mcp init`, which supports UE <!-- count:engineRange -->5.4 to 5.9<!-- /count -->.
 
 ## What can it do?
 
@@ -45,8 +49,8 @@ Start with **[Getting Started](getting-started.md)**. It assumes no Node.js, MCP
 | `chooser` | ChooserTable columns and rows |
 | `dataflow` | Dataflow graph nodes, pins, variables, templates (UE 5.8+) |
 | `conversation` | Dialogue graph nodes, speakers, entry points (UE 5.8+) |
-| `epic` | The UE 5.8 AI Toolset Registry: discovery and direct calls |
-| `fab` | Fab login, owned-library sync and import |
+| `epic` | The AI Toolset Registry (UE 5.8+): discovery and direct calls |
+| `fab` | Fab login, owned-library sync, import, and opening the fab.com search page at a query |
 | `datasmith` | Inspect, import and reimport Datasmith scenes |
 | `metahuman` | Create, dress and assemble MetaHuman characters |
 | `source_control` | Status, checkout, add, revert, sync, diff and submit through the editor's provider |
@@ -54,16 +58,29 @@ Start with **[Getting Started](getting-started.md)**. It assumes no Node.js, MCP
 | `demo` | The 19-step Neon Shrine procedural scene |
 | `feedback` | File a report when an action falls short |
 
-A **flow engine** chains actions into YAML workflows with rollback, retries and step references. See [Flows](flows.md).
+The **[Tool Reference](tool-reference.md)** lists every tool and action with its parameters.
 
-A **plugin system** lets npm packages add actions to the existing categories, so the agent finds them in the tools it already uses. See [Plugins](plugins.md) and [Configuration: Plugins](configuration.md#plugins).
+## Beyond tool calls
+
+| Feature | What it does |
+|---|---|
+| [Dialog handling](configuration.md#dialog-handling-mode) | A call that opens an editor dialog waits for an answer, given by you as a form in your client or handed to the agent. |
+| [Flows](flows.md) | Chain actions into YAML workflows with retries and step references. |
+| [Rollback](flows.md#rollback-on-failure) | A failed flow undoes the steps it finished. [Checkpoints](checkpoints.md) and the [mutation journal](journal.md) revert changes after the fact. |
+| [Plugins](plugins.md) | npm packages add actions to the existing categories, so the agent finds them in the tools it already uses. Browse them at [plugins.ue-mcp.com](https://plugins.ue-mcp.com). |
+| [Guards](guards.md) | Hooks declared in `ue-mcp.yml` that can deny, act on or audit every bridge call. |
+| [Multi-editor control](configuration.md#several-editors-from-one-server) | One server addresses several projects' editors, each as its own session. |
+| [Spatial instructions](spatial-instructions.md) | Requests such as "turn it a bit clockwise" are resolved into an axis, an angle and a frame, then verified. |
+| [Feedback](feedback.md) | When an action falls short, the agent drafts a GitHub issue, scrubbed of personal details, and files it once you approve. |
 
 ## Navigation
 
 - **[Getting Started](getting-started.md)**: zero-to-running walkthrough
 - **[Studio](studio.md)**: the in-editor agent, from install to uninstall
+- **[Remote control](remote-control.md)**: Studio from a phone or another computer
+- **[Security](security.md)**: what runs on your computer, what leaves it, and when the agent asks first
 - **[Architecture](architecture.md)**: the daemon, the server, the bridge plugin and how they connect
-- **[Tool Reference](tool-reference.md)**: all <!-- count:tools -->30<!-- /count --> tools with every action and its parameters
+- **[Tool Reference](tool-reference.md)**: all <!-- count:tools -->32<!-- /count --> tools with every action and its parameters
 - **[Control Rig Animation](control-rig-animation.md)**: rig discovery, solving, keys, baking and verification
 - **[Spatial Instructions](spatial-instructions.md)**: how spatial edits are resolved and verified
 - **[Collection and Input Editing](collection-and-input-editing.md)**: nested collection fields and input mappings
@@ -75,9 +92,12 @@ A **plugin system** lets npm packages add actions to the existing categories, so
 - **[PIE testing](pie.md)**: recording, replay and test scripts
 - **[Flows](flows.md)**: YAML workflows, custom tasks, hooks, rollback
 - **[Checkpoints](checkpoints.md)**: keep or revert changes per checkpoint
+- **[Mutation journal](journal.md)**: revert a group of calls, or every group after one
+- **[Playtest Hub](hub.md)**: goals, playtest evidence and plans run under the editor lease
 - **[Plugins](plugins.md)**: npm packages that add actions to existing categories
 - **[Configuration](configuration.md)**: MCP client setup, the daemon and settings
 - **[ue-mcp.yml Reference](config-file.md)**: every key in the project config file
+- **[Guards](guards.md)**: hooks that deny, act on or audit bridge calls
 - **[Neon Shrine Demo](neon-shrine-demo.md)**: the 19-step procedural scene
 - **[Feedback](feedback.md)**: how agent feedback is filed
 - **[Troubleshooting](troubleshooting.md)**: connection, build and asset path issues

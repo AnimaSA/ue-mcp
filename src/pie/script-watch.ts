@@ -1,3 +1,4 @@
+// @session per-session: Follows one script run through the ToolContext of the call that started it, so it polls that call's editor.
 /**
  * Following a PIE test script run from the server.
  *
@@ -6,9 +7,11 @@
  * verdict to the person through MCP elicitation when the client can show a form. A step it could not ask about is left
  * for pie(verdict), and is never asked about again in that run.
  */
-import type { ElicitParams, ElicitPrimitiveSchema, ToolContext } from "../core/types.js";
+import type { ElicitParams, ElicitPrimitiveSchema } from "../core/elicit.js";
+import type { ToolContext } from "../surface/tool-types.js";
 import { clientAdvertisesElicitation } from "../editor/dialog-mode.js";
 import { minHumanAnswerMs } from "../editor/dialog-guard.js";
+import { recordRunProvenance } from "./script-provenance.js";
 import {
   emitScriptEvent,
   type ScriptEvent,
@@ -565,8 +568,11 @@ export async function scriptRunFollowUp(
     ...(clock ? { clock } : {}),
   };
   startScriptWatch(ctx, runId, watch);
+  // What the run tests, recorded beside its results for the hub and any other client that lists runs.
+  const recorded = recordRunProvenance(ctx, runId, watch.script);
   if (params.wait !== true) return answered;
   const { status, wait } = await waitForScriptRun(ctx, runId, { timeoutSeconds: timeoutOf(params), clock, watch });
+  await recorded;
   const final = (await freshStatus(ctx, runId, undefined)) ?? status;
   return merge(body, final, wait, false);
 }

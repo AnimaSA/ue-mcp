@@ -14,7 +14,7 @@ class AActor;
  *
  * A recording lives in <ProjectSavedDir>/MCPRecordings/<id>/ and contains:
  *   - manifest.json   Top-level metadata, action list, markers, file pointers
- *   - sequence.json   Replay-ready step list (input_tape / hold / mark / capture / console)
+ *   - sequence.json   Replay-ready step list (input_tape / hold / mark / capture / console / ui_input)
  *   - recording.csv   Per-frame samples for analysis (pandas/jq friendly)
  *   - drift.json      Per-frame deltas vs source recording (only after a replay)
  *
@@ -79,10 +79,16 @@ namespace MCPPIE
 		int32 ClientId = 0;
 		int32 PIEInstance = INDEX_NONE;
 		float AxisThreshold = 0.15f;
+		// "raw": sequence.json holds the value that reached each action before its own modifiers and triggers
+		// (#2097). Empty in older recordings, whose sequence holds the action's final value.
+		FString InputValues;
 		TArray<FActionSpec> Actions;
 		TArray<FTrackedValueSpec> TrackedValues;
 		TArray<FString> TrackedActorIds;
 		TArray<FMarker> Markers;
+		// Attach-time problems the recording carries (unmatched actions,
+		// track_values that never resolved). Absent when empty.
+		TArray<FString> Warnings;
 		FString CSVFile = TEXT("recording.csv");
 		FString SequenceFile = TEXT("sequence.json");
 		FString DriftFile;
@@ -114,7 +120,11 @@ namespace MCPPIE
 		Capture,
 		Console,
 		InputTape,
-		Mark
+		Mark,
+		// Cursor / Slate pointer event (#1822). Its delay_ms is on the world's
+		// real-time clock, which keeps running while the game is paused; every
+		// other step's delay is on world time.
+		UIInput
 	};
 
 	FString StepTypeToString(EStepType Type);
@@ -133,6 +143,15 @@ namespace MCPPIE
 		FString Command;
 		FString Label;
 		TArray<FVector> TapeValues;
+		// ui_input: event name (mouse_move, mouse_down, mouse_up,
+		// mouse_double_click, mouse_wheel), viewport-relative position (0..1),
+		// mouse button FKey name, wheel delta and UIModifier bits.
+		FString UIEvent;
+		double PointerX = 0.0;
+		double PointerY = 0.0;
+		FString UIKey;
+		double WheelDelta = 0.0;
+		uint8 UIModifiers = 0;
 	};
 
 	struct FSequence
@@ -147,10 +166,15 @@ namespace MCPPIE
 
 	struct FDriftFrameEntry
 	{
-		uint64 Frame = 0;
+		uint64 Frame = 0;          // replay frame since attach (matches frames/frame_NNNNN.jpg)
+		uint64 SourceFrame = 0;    // source row it was compared with
+		double Time = 0.0;         // seconds on the source timeline
 		float PositionDeltaCm = 0.f;
 		float VelocityDeltaCms = 0.f;
 		float RotationDeltaDeg = 0.f;
+		// Signed replay minus source, so the direction of a difference reads.
+		FVector PositionDelta = FVector::ZeroVector;
+		FVector VelocityDelta = FVector::ZeroVector;
 	};
 
 	// Aggregated per-tracked-actor drift across all sampled frames.
@@ -169,7 +193,7 @@ namespace MCPPIE
 	{
 		bool bFound = false;
 		uint64 Frame = 0;
-		double Time = 0.0;        // seconds since replay attach
+		double Time = 0.0;        // seconds on the source timeline
 		FString Channel;          // "position" | "velocity" | "rotation" | tracked path
 		double Delta = 0.0;
 		double Threshold = 0.0;
@@ -207,6 +231,26 @@ namespace MCPPIE
 		TMap<FString, FActorDrift> ActorDrift;
 		TArray<FDriftFrameEntry> FramesOverThreshold;
 		FDriftSummary Summary;
+		// "time": replay frames are compared with the source row at the same
+		// time on the source timeline, after the settle delay is taken off.
+		FString Alignment;
+		double ReplayOffsetMs = 0.0;
+		// When the first input step fired on each timeline; offset_ms is the
+		// residual misalignment, reported apart from drift.
+		bool bHasInputOnset = false;
+		double SourceInputOnsetMs = 0.0;
+		double ReplayInputOnsetMs = 0.0;
+		// Replay trajectory, same columns and timeline as recording.csv.
+		FString ReplayCSVFile;
+		// replay start_when (#1657): whether the gate opened, the source time
+		// the replay resumed at and how it was chosen, and when it opened
+		// (ms since the pawn attached). Blocker names what held it shut.
+		bool bHasStartGate = false;
+		bool bStartGatePassed = false;
+		FString StartGateAnchor;
+		double StartGateSourceMs = 0.0;
+		double StartGateReplayMs = 0.0;
+		FString StartGateBlocker;
 	};
 
 	// CSV row used by both the recorder (writing) and the replayer / diff
@@ -223,6 +267,9 @@ namespace MCPPIE
 		float Speed2D = 0.f;
 		FString MontageSection;
 		TMap<FString, FVector> ActionValues;
+		// The value that reached each action before its own modifiers and triggers (#2097), when the sampler
+		// captures it. Zero on a frame the engine did not evaluate the action. Not written to recording.csv.
+		TMap<FString, FVector> RawActionValues;
 		TMap<FString, double> TrackedValues;
 		TArray<FString> EdgeEvents;
 		// Per-frame performance (item 4a). Written to recording.csv as

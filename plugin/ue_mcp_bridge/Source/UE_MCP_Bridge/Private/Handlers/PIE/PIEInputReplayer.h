@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "Handlers/PIE/PIEFrameSampler.h"
 #include "Handlers/PIE/PIESequenceFormat.h"
+#include "Handlers/PIE/PIEMaxFPSPin.h"
+#include "Handlers/PIE/PIEUIPointer.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
 class UWorld;
@@ -26,6 +28,32 @@ namespace MCPPIE
 		Replaying,
 		Completed
 	};
+
+	// replay start_when (#1657): hold the steps until the player can act, so
+	// an intro whose length varies between runs does not shift the input.
+	struct FReplayStartGate
+	{
+		bool bEnabled = false;
+		// Pawn speed at most MaxSpeedCms, and on the ground for a Character.
+		bool bPawnAtRest = true;
+		float MaxSpeedCms = 5.f;
+		// How long the condition must hold before the gate opens.
+		int32 HoldMs = 500;
+		// A line containing this must have been logged in the session.
+		FString LogContains;
+		int32 TimeoutMs = 60000;
+	};
+
+	// Where the source recording's own gate opened, in ms from its first row:
+	// the end of HoldMs at rest in the rest run that leads into the first
+	// input (OnsetMs), capped at OnsetMs. -1 when the pawn was moving at the
+	// onset or no row precedes it. TimesMs and Speeds are per source row.
+	double FindSourceRestAnchorMs(const TArray<double>& TimesMs, const TArray<float>& Speeds,
+		double OnsetMs, float MaxSpeedCms, int32 HoldMs);
+
+	// Parses a start_when object. Unknown fields and a gate with nothing to
+	// wait on are refused.
+	bool ParseReplayStartGate(const TSharedPtr<FJsonObject>& Obj, FReplayStartGate& Out, FString& OutError);
 
 	struct FReplayerArmConfig
 	{
@@ -67,12 +95,17 @@ namespace MCPPIE
 		float ThrTrackedDefault = 0.f;
 		TMap<FString, float> TrackedThresholds;
 		bool bEject = false;
+		// Block the user's own keyboard, mouse and gamepad from the PIE game
+		// while the replay runs, so only the recording drives the player.
+		// Ignored in monitor mode, where the user plays on purpose.
+		bool bLockInput = false;
 		float TimeScale = 1.0f;
 		// Opt-in stronger reproducibility (item X2): drive the engine at a fixed
 		// delta time (1/pin_fps) during replay instead of just capping FPS. Makes
 		// runs "more reproducible", never fully deterministic (Chaos/async still
 		// vary). Restored on finish.
 		bool bFixedTimestep = false;
+		FReplayStartGate StartGate;
 	};
 
 	struct FReplayerStatus
@@ -101,6 +134,12 @@ namespace MCPPIE
 		FString LastFrameDir;
 		int32 LastFrameCount = 0;
 		FString LastContactSheetPath;
+		FString LastReplayCSVPath;
+		// While waiting: what the replay is waiting on (no player target, no
+		// pawn, or the start_when gate).
+		FString WaitingFor;
+		// Where the frame-0 teleport landed: authority, server and client, or not moved with the reason.
+		FString StartAlignment;
 	};
 
 	struct FLiveReplaySnapshot
@@ -157,7 +196,17 @@ namespace MCPPIE
 		void OnEndFrame();
 		FReplayerFinishResult FinaliseCurrent();
 		void ExecutePendingSteps(double ElapsedMs);
+		// ui_input steps run on their own cursor and clock (real time, so a
+		// paused game still plays its menu input).
+		void ExecutePendingUISteps(double UIElapsedMs);
 		void ApplyFPSPin(UWorld* PIEWorld, int32 Hz);
+		bool UpdateStartGate(UWorld* PIEWorld, double Now, FString& OutBlocker);
+		// The target local player's controller as it is now, else the one resolved at attach.
+		APlayerController* CurrentTargetController();
+		// The pawn the target player controls in PIEWorld, or null.
+		APawn* CurrentTargetPawn(UWorld* PIEWorld);
+		// "pie_instance N local player L in <world> (<net mode>)": which player a wait searched.
+		FString DescribeTarget() const;
 
 		// Source recording's per-frame pawn state for drift comparison.
 		// Sparse rows: only fields needed for drift; populated by ReadSourceCSV.
@@ -192,23 +241,71 @@ namespace MCPPIE
 		FString CurrentDriftPath;
 		TArray<FSourceFrame> SourceFrames;
 		FPIEFrameSampler Sampler;
+		FPIEMaxFPSPin FPSPin;
 		TWeakObjectPtr<UWorld> TargetWorld;
 		TWeakObjectPtr<APlayerController> TargetPlayerController;
 		TWeakObjectPtr<ULocalPlayer> TargetLocalPlayer;
+		FString StartAlignment;
 		int32 ResolvedPIEInstance = INDEX_NONE;
 		bool bTargetResolved = false;
 		double TargetResolveStartSeconds = 0.0;
 		FString TargetResolveError;
 
 		double AttachTime = 0.0;
+		// AttachTime moved to the first replaying frame, the one the recording's first row matches.
+		bool bClockAnchored = false;
+		// Time alignment for drift (#1690). Replay steps fire SettleMs after
+		// attach, so replay time minus the settle is compared with the source
+		// row at the same offset from the source's first row.
+		int32 SourceCursor = 0;
+		bool bSourceExhausted = false;
+		uint64 ReplayFrameIndex = 0;
+		double AlignOffsetMs = 0.0;
+		double SourceInputOnsetMs = -1.0;
+		double ReplayInputOnsetMs = -1.0;
+		// Step clock: ms since attach minus StepOffsetMs. Starts after the
+		// settle delay, or when the start gate opens.
+		bool bStepClockStarted = false;
+		double StepOffsetMs = 0.0;
+		// Start gate state.
+		double SourceGateMs = 0.0;
+		FString GateAnchor;
+		double GateRestSince = -1.0;
+		bool bGateLogSeen = false;
+		double GateLogCheckedAt = -1.0;
+		double GateOpenedMs = -1.0;
+		FString GateBlocker;
+		FString GateError;
+		TArray<FCSVRow> ReplayRows;
 		int32 NextStepIndex = 0;
 		int32 ExecutedSteps = 0;
+		// ui_input playback (#1822).
+		FPIEUIPointerPlayer UIPlayer;
+		int32 NextUIStepIndex = 0;
+		int32 UIStepErrors = 0;
+		double AttachRealTime = 0.0;
+		double UIClockStartRealMs = 0.0;
+		double UIClockStartStepMs = 0.0;
 		FString StartedAt;
 
 		// Active hold lifecycles: maps "step <i> stop time ms" -> injection id.
 		struct FHoldHandle { int32 StepIndex; double StopAtMs; FString InjectionId; };
 		TArray<FHoldHandle> ActiveHolds;
 		TArray<FString> ActiveTapes;
+
+		// Input steps are fed to the player before the actors tick, with the value due at that frame's time, so the
+		// value is processed in the same frame the recording read it (#2097). Without this a value set at the end
+		// of one frame is processed in the next, one frame late.
+		void OnPreActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+		struct FInputFeed
+		{
+			int32 StepIndex = 0;
+			TWeakObjectPtr<class UInputAction> Action;
+			double StartMs = 0.0;
+		};
+		TArray<FInputFeed> ActiveFeeds;
+		int32 NextFeedStep = 0;
+		FDelegateHandle PreActorTickHandle;
 
 		// Drift accumulators
 		TArray<FDriftFrameEntry> DriftFrames;

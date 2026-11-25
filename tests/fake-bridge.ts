@@ -91,7 +91,10 @@ export class FakeBridge {
 
         const handler = this.handlers[msg.method];
         if (handler) {
-          ws.send(JSON.stringify({ id: msg.id, result: handler(params) }));
+          const result = handler(params);
+          // A handler that defers its answer, as a slow editor call does.
+          if (result instanceof Promise) void result.then((r) => ws.send(JSON.stringify({ id: msg.id, result: r })));
+          else ws.send(JSON.stringify({ id: msg.id, result }));
           return;
         }
         if (this.answerAnything) {
@@ -194,6 +197,18 @@ export class FakeBridge {
   /** Methods this bridge was asked for, in order. */
   get methods(): string[] {
     return this.calls.map((c) => c.method);
+  }
+
+  /** Push an unrequested notification frame to every connected client, as the plugin does for a Play session. */
+  notify(method: string, params: Record<string, unknown>): void {
+    const frame = JSON.stringify({ jsonrpc: "2.0", method, params });
+    for (const ws of this.sockets) ws.send(frame);
+  }
+
+  /** Drop every client socket while staying up, so a client reconnects. */
+  dropClients(): void {
+    for (const ws of this.sockets) ws.terminate();
+    this.sockets.clear();
   }
 
   async stop(): Promise<void> {

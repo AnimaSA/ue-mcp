@@ -1,3 +1,7 @@
+---
+description: "Fixes for common problems: an editor that does not connect, plugin build failures, an install stuck on an old version, asset paths and class names."
+---
+
 # Troubleshooting
 
 ## Connection Issues
@@ -64,6 +68,25 @@ launching 0s -> loading modules and plugins 0.8s -> config init 1.8s
 ```
 
 There is no need to poll during or after it.
+
+### start_editor stops at the "modules are missing, rebuild?" prompt
+
+**Symptom:** `editor(start_editor)` returns early saying the editor is stopped at the engine's rebuild prompt, before the bridge loads.
+
+The reason names each missing module and who owns it:
+
+- **A project module or project plugin module** is reported as `Not built: <Module>`. Build with `project(build)`, fix what it reports, then answer the prompt or stop the editor.
+- **A module of an engine plugin** (its `.uplugin` sits under the engine's `Engine/Plugins` folder) is reported with the plugin name and its `.uplugin` path. A project build cannot compile it. Verify the engine install in the Epic Games Launcher, or disable that plugin for the project by adding `{"Name": "<Plugin>", "Enabled": false}` to the `Plugins` array of the `.uproject`, then start the editor again.
+
+### The bridge was built for a different engine build
+
+**Symptom:** the editor asks to rebuild `UE_MCP_Bridge` on every launch, its log says `Skipping out-of-date modules in manifest ... (BuildId A != B)`, and `ue-mcp status` reports `bridge_engine_mismatch`.
+
+Unreal loads a plugin module only when its BuildId matches the engine's. Two previews or hotfixes of one engine version have different BuildIds, so prebuilt binaries from one do not load in the other. The engine's BuildId is in `Engine/Binaries/Win64/UnrealEditor.modules`, and the plugin's is in its own `Binaries/Win64/UnrealEditor.modules`.
+
+A binary install compares the two before laying anything down. With a C++ toolchain on the machine it installs the bridge source instead and builds it at the next start through ue-mcp. Without one it stops with both BuildIds named. Install the toolchain and run the command again, or update the engine to the build the binaries name.
+
+`bridge_engine_mismatch` also covers a project's `UE_MCP_Studio` plugin built for another engine build, plugin module manifests that disagree with each other, and an install marker naming a different release than the plugin descriptor, which means the folder mixes files from two releases. To fix any of these, stop the editor and run `project(build)`. For a binary install this replaces the prebuilt binaries with source and compiles it, which needs a C++ toolchain. The problem carries `action: "rebuild"` and the BuildIds in `engineMismatch`.
 
 ### A call timed out: did it happen or not?
 
@@ -150,7 +173,7 @@ Lifecycle actions are not affected by the last case: they use the addressed proj
 ### Plugin fails to compile
 
 1. **Engine plugins.** The bridge's `.uplugin` depends on `PythonScriptPlugin`, `EnhancedInput`, `GameplayAbilities`, `Niagara`, `PCG`, `ControlRig`, `StateTree` and others ([full list](configuration.md#plugin-deployment)). Unreal enables them with the bridge. If an error names one, make sure the `.uproject` does not disable it.
-2. **Engine version.** The supported range is UE 5.4 to 5.8. Check the build log for the first error.
+2. **Engine version.** The supported range is UE <!-- count:engineRange -->5.4 to 5.9<!-- /count -->. Check the build log for the first error.
 3. **Rebuild from clean.** Delete `<Project>/Plugins/UE_MCP_Bridge/Binaries/` and `<Project>/Plugins/UE_MCP_Bridge/Intermediate/`, then run `npx ue-mcp build`.
 4. **No C++ toolchain.** Use prebuilt binaries instead: remove `Plugins/UE_MCP_Bridge/` and run `npx ue-mcp init --install=binary`.
 
@@ -283,8 +306,7 @@ effective (npx):1.0.64  (behind latest 1.0.76)
 
 With `ue-mcp` in the project's `package.json`, `npx ue-mcp` runs the local copy, so `npm i -g ue-mcp@latest` updates a copy npx never uses. Fixes:
 
-- `npx ue-mcp update` aligns the local copy, or
-- remove `ue-mcp` from the project's `package.json` and delete `node_modules/ue-mcp`, or
+- run `npm uninstall ue-mcp` in the project folder (`ue-mcp update` never installs there), or
 - launch with `npx -y --min-release-age=0 ue-mcp@latest` in the client config, so every launch fetches the current release.
 
 Then quit and relaunch your MCP client.
@@ -403,3 +425,7 @@ editor(action="search_log", query="error")
 ### Server and daemon logs
 
 The server writes to stderr, which your MCP client stores in its own log. The daemon writes `~/.ue-mcp/daemons/<key>.log`. Set `UE_MCP_LOG_LEVEL=debug` for more.
+
+### Editor refuses to close on the Entry map
+
+A dirty `/Engine/Maps/Entry` package can leave the editor at a Save Content prompt even though that startup map cannot be saved as project content. Use `editor(stop_editor, discardTransient=true)` to preflight and clear transient or engine map dirty flags before shutdown; project content remains protected.

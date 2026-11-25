@@ -1,3 +1,4 @@
+// @session independent: Generated parameter declarations from the recorded C++ specs; data only, with no editor state.
 // GENERATED FILE - do not edit.
 //
 // Written by scripts/generate-handler-specs.mjs from tests/golden/handler-specs.json,
@@ -91,6 +92,438 @@ export const handlerSpecs: HandlerSpecs = {
     "category": "pie",
     "params": []
   },
+  "pie_clip_create": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "name",
+        "type": "string",
+        "required": true,
+        "description": "Asset name"
+      },
+      {
+        "name": "package_path",
+        "type": "string",
+        "required": false,
+        "description": "Package folder (default /Game/PIEStudio/Clips)"
+      },
+      {
+        "name": "clip",
+        "type": "object",
+        "required": false,
+        "description": "The clip as JSON: {rate (frames per second, default 60), length (frames, 0 ends at the last thing on it), grid (frame | 1/N | free), map, profile, description, fixed_timestep (default true), seed, hold_timeout (frames), regions: [{id?, name, start, end}], tracks: [{action (Input Action path), type: bool|axis1d|axis2d|axis3d, notes: [{id?, start, length, value? (axis tracks)}], keys: [{id?, t, v, interp?: linear|constant|cubic}] (axis tracks)}], events: [{id?, at, do (an act entry: place, console, capture, key, press, hold, tape, inject; or an arrange entry: {kind: spawn|set|call, ...})}], checks: [{id?, name?, start, length, mode: by_end|throughout|hold, expect: {value, op, target?} | manual: true with instruction}]}. Times are frames at rate. A track holds the raw value that reaches the Input Action, before its own modifiers and triggers"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "required": false,
+        "description": "The clip in its compact text form, one thing per line: clip rate=60 length=600 | region <id> <start> <end> \"name\" | track <action> <type> followed by indented note <id> <start> <length> [value] and key <id> <t> <value> [interp] lines | event <id> <at> {json} | check <id> <start> <length> <by_end|throughout|hold> <value> <op> [target] | check <id> <start> <length> manual \"question\". Use - for an id to have one assigned"
+      },
+      {
+        "name": "onConflict",
+        "type": "string",
+        "required": false,
+        "description": "When the asset exists: skip (default) returns it untouched, replace overwrites it, error refuses",
+        "enum": [
+          "skip",
+          "replace",
+          "error"
+        ]
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "clip"
+          ],
+          [
+            "text"
+          ]
+        ]
+      }
+    ],
+    "contractExempt": "Creates and saves a clip asset"
+  },
+  "pie_clip_delete": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": true,
+        "description": "Playtest clip asset path"
+      },
+      {
+        "name": "confirm",
+        "type": "boolean",
+        "required": false,
+        "description": "Must be true to delete"
+      }
+    ]
+  },
+  "pie_clip_edit": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": true,
+        "description": "Playtest clip asset path"
+      },
+      {
+        "name": "ops",
+        "type": "array",
+        "required": true,
+        "description": "Edits applied in order, all or none: {op: add, kind: note|key|track|check|event|region, ...the thing's fields (track names the Input Action a note or key goes on)} | {op: move, id, to | by} | {op: trim, id, start?, length? | end?} | {op: set, id, ...fields} | {op: delete, id} (a track by its action) | {op: quantize, grid?, track? | ids?} | {op: set_clip, ...clip fields}. Times snap to the clip's grid",
+        "items": "object"
+      }
+    ]
+  },
+  "pie_clip_list": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "directory",
+        "type": "string",
+        "required": false,
+        "description": "Content folder to list under (default /Game)"
+      }
+    ]
+  },
+  "pie_clip_read": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": true,
+        "description": "Playtest clip asset path"
+      }
+    ]
+  },
+  "pie_clip_record": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": true,
+        "description": "Playtest clip asset path the take goes into; create an empty clip first to record a new one"
+      },
+      {
+        "name": "region",
+        "type": "string",
+        "required": false,
+        "description": "Punch in at this region's start and out at its end. The clip plays up to the punch-in with the person's input locked out"
+      },
+      {
+        "name": "from_check",
+        "type": "string",
+        "required": false,
+        "description": "Punch in at this hold check's frame instead, and record until clip_record_stop"
+      },
+      {
+        "name": "armed",
+        "type": "array",
+        "required": false,
+        "description": "Input Actions the take records (default every action the player has a mapping for). The take replaces these tracks over the range, and keeps what they held there as history",
+        "items": "string"
+      },
+      {
+        "name": "pie_instance",
+        "type": "integer",
+        "required": false,
+        "description": "FWorldContext PIEInstance of the player being recorded (default the editor's own player)",
+        "minimum": 0
+      },
+      {
+        "name": "client_id",
+        "type": "integer",
+        "required": false,
+        "description": "Local-player index inside that PIE world (default 0)",
+        "minimum": 0
+      }
+    ],
+    "contractExempt": "Starts PIE and records the person's input into the clip"
+  },
+  "pie_clip_record_stop": {
+    "category": "pie",
+    "params": []
+  },
+  "pie_clip_run": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": false,
+        "description": "Playtest clip asset path"
+      },
+      {
+        "name": "clip",
+        "type": "object",
+        "required": false,
+        "description": "An inline clip instead of an asset, as clip_create takes it"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "required": false,
+        "description": "An inline clip in its compact text form"
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "description": "The run's name (default the asset name, or inline)"
+      },
+      {
+        "name": "region",
+        "type": "string",
+        "required": false,
+        "description": "Region id: judge only its checks and stop at its end. Playback still starts at frame 0, since the state at a region's start comes from playing what comes before it"
+      },
+      {
+        "name": "start_pie",
+        "type": "boolean",
+        "required": false,
+        "description": "Start PIE when it is not running (default false). The run ends PIE it started when it ends"
+      },
+      {
+        "name": "keep_pie",
+        "type": "boolean",
+        "required": false,
+        "description": "Leave PIE the run started running when the run ends (default false)"
+      },
+      {
+        "name": "fixed_timestep",
+        "type": "boolean",
+        "required": false,
+        "description": "Fixed frame deltas: to the next recorded frame where the clip has frame_times, else 1/rate (default the clip's fixed_timestep, true unless set)"
+      },
+      {
+        "name": "lock_input",
+        "type": "boolean",
+        "required": false,
+        "description": "Keep the person's keyboard, mouse and gamepad out of PIE while the clip plays (default true)"
+      },
+      {
+        "name": "pie_instance",
+        "type": "integer",
+        "required": false,
+        "description": "FWorldContext PIEInstance whose player the clip drives and observes (default the editor's own player)",
+        "minimum": 0
+      },
+      {
+        "name": "client_id",
+        "type": "integer",
+        "required": false,
+        "description": "Local-player index inside that PIE world (default 0)",
+        "minimum": 0
+      },
+      {
+        "name": "wait",
+        "type": "boolean",
+        "required": false,
+        "description": "Answer once the run finishes, stops or awaits a verdict (default false)"
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "number",
+        "required": false,
+        "description": "Most seconds wait holds the answer (default 600)",
+        "minimum": 0
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "path"
+          ],
+          [
+            "clip"
+          ],
+          [
+            "text"
+          ]
+        ]
+      }
+    ],
+    "contractExempt": "Arms the observer and can start PIE"
+  },
+  "pie_clip_status": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "run_id",
+        "type": "string",
+        "required": false,
+        "description": "Clip run id (default the current or last run)"
+      },
+      {
+        "name": "wait",
+        "type": "boolean",
+        "required": false,
+        "description": "Answer once the run finishes, stops or awaits a verdict"
+      },
+      {
+        "name": "timeout_seconds",
+        "type": "number",
+        "required": false,
+        "description": "Most seconds wait holds the answer (default 600)",
+        "minimum": 0
+      }
+    ]
+  },
+  "pie_clip_stop": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "reason",
+        "type": "string",
+        "required": false,
+        "description": "Recorded as the run's stop reason"
+      }
+    ]
+  },
+  "pie_clip_update": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": true,
+        "description": "Playtest clip asset path"
+      },
+      {
+        "name": "clip",
+        "type": "object",
+        "required": false,
+        "description": "The whole clip as JSON, replacing the stored one"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "required": false,
+        "description": "The whole clip in its compact text form, replacing the stored one"
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "clip"
+          ],
+          [
+            "text"
+          ]
+        ]
+      }
+    ]
+  },
+  "pie_clip_validate": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "path",
+        "type": "string",
+        "required": false,
+        "description": "A stored clip to check"
+      },
+      {
+        "name": "clip",
+        "type": "object",
+        "required": false,
+        "description": "The clip as JSON: {rate (frames per second, default 60), length (frames, 0 ends at the last thing on it), grid (frame | 1/N | free), map, profile, description, fixed_timestep (default true), seed, hold_timeout (frames), regions: [{id?, name, start, end}], tracks: [{action (Input Action path), type: bool|axis1d|axis2d|axis3d, notes: [{id?, start, length, value? (axis tracks)}], keys: [{id?, t, v, interp?: linear|constant|cubic}] (axis tracks)}], events: [{id?, at, do (an act entry: place, console, capture, key, press, hold, tape, inject; or an arrange entry: {kind: spawn|set|call, ...})}], checks: [{id?, name?, start, length, mode: by_end|throughout|hold, expect: {value, op, target?} | manual: true with instruction}]}. Times are frames at rate. A track holds the raw value that reaches the Input Action, before its own modifiers and triggers"
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "required": false,
+        "description": "The clip in its compact text form, one thing per line: clip rate=60 length=600 | region <id> <start> <end> \"name\" | track <action> <type> followed by indented note <id> <start> <length> [value] and key <id> <t> <value> [interp] lines | event <id> <at> {json} | check <id> <start> <length> <by_end|throughout|hold> <value> <op> [target] | check <id> <start> <length> manual \"question\". Use - for an id to have one assigned"
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "path"
+          ],
+          [
+            "clip"
+          ],
+          [
+            "text"
+          ]
+        ]
+      }
+    ]
+  },
+  "pie_clip_verdict": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "check",
+        "type": "string",
+        "required": true,
+        "description": "Id of the manual check awaiting its verdict"
+      },
+      {
+        "name": "verdict",
+        "type": "string",
+        "required": true,
+        "description": "Verdict",
+        "enum": [
+          "pass",
+          "fail",
+          "skip"
+        ]
+      },
+      {
+        "name": "note",
+        "type": "string",
+        "required": false,
+        "description": "Tester's note"
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "required": false,
+        "description": "Who judged it: human (default) or agent, which needs evidence and is refused on a check with agent_judgeable false",
+        "enum": [
+          "human",
+          "agent"
+        ]
+      },
+      {
+        "name": "evidence",
+        "type": "object",
+        "required": false,
+        "description": "What the verdict rests on; required when source is agent",
+        "fields": [
+          {
+            "name": "note",
+            "type": "string",
+            "required": true,
+            "description": "What was observed"
+          },
+          {
+            "name": "captures",
+            "type": "array",
+            "required": false,
+            "description": "Capture files that show it: absolute, or relative to the run's output_dir; each must exist",
+            "items": "string"
+          }
+        ]
+      }
+    ]
+  },
   "pie_console": {
     "category": "pie",
     "params": [
@@ -109,6 +542,150 @@ export const handlerSpecs: HandlerSpecs = {
       }
     ],
     "contractExempt": "Runs a console command in a remote player's process"
+  },
+  "pie_drive_pawn": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "direction",
+        "type": "vec3",
+        "required": false,
+        "description": "World direction to push movement input in every frame"
+      },
+      {
+        "name": "targetLocation",
+        "type": "vec3",
+        "required": false,
+        "description": "World point to steer toward; the drive ends as arrived within acceptanceRadius"
+      },
+      {
+        "name": "mode",
+        "type": "string",
+        "required": false,
+        "description": "input (default): movement input on the pawn; navigate: a navmesh move from the player controller, needs targetLocation",
+        "enum": [
+          "input",
+          "navigate"
+        ]
+      },
+      {
+        "name": "durationSeconds",
+        "type": "number",
+        "required": false,
+        "description": "Real seconds to drive before ending as completed or timeout (default 5, at most 600)",
+        "minimum": 0,
+        "maximum": 600
+      },
+      {
+        "name": "scale",
+        "type": "number",
+        "required": false,
+        "description": "Movement input scale (default 1)",
+        "minimum": -1,
+        "maximum": 1
+      },
+      {
+        "name": "sampleEvery",
+        "type": "number",
+        "required": false,
+        "description": "Seconds between track samples; 0 samples every frame (default 0.1)",
+        "minimum": 0
+      },
+      {
+        "name": "acceptanceRadius",
+        "type": "number",
+        "required": false,
+        "description": "Distance in cm from targetLocation that counts as arrived (default 50)",
+        "minimum": 0
+      },
+      {
+        "name": "planar",
+        "type": "boolean",
+        "required": false,
+        "description": "Steer and measure arrival on the XY plane (default true); false for flying or swimming pawns"
+      },
+      {
+        "name": "stopOnMapChange",
+        "type": "boolean",
+        "required": false,
+        "description": "End the drive as map_changed when the player arrives in another level (default false: keep driving there)"
+      },
+      {
+        "name": "playerIndex",
+        "type": "integer",
+        "required": false,
+        "description": "Local player index in the PIE world (default 0)"
+      },
+      {
+        "name": "pieInstance",
+        "type": "integer",
+        "required": false,
+        "description": "FWorldContext::PIEInstance, a non-negative integer. Omitted picks the active PlayWorld, then the first PIE world with the player; an explicit value never falls back",
+        "minimum": 0
+      },
+      {
+        "name": "driveId",
+        "type": "string",
+        "required": false,
+        "description": "Caller-chosen drive id (minted when absent)"
+      },
+      {
+        "name": "wait",
+        "type": "boolean",
+        "required": false,
+        "description": "Return only when the drive ends, with its whole track (default true)"
+      },
+      {
+        "name": "timeoutSeconds",
+        "type": "number",
+        "required": false,
+        "description": "Longest wait=true waits (default durationSeconds + 30)",
+        "minimum": 0
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "direction"
+          ],
+          [
+            "targetLocation"
+          ]
+        ]
+      }
+    ],
+    "contractExempt": "Drives the PIE player's pawn over later frames; pie(drive_stop) ends it"
+  },
+  "pie_drive_status": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "driveId",
+        "type": "string",
+        "required": false,
+        "description": "Drive id from drive_pawn (default: the most recent drive)"
+      },
+      {
+        "name": "includeSamples",
+        "type": "boolean",
+        "required": false,
+        "description": "Include the sampled track (default true)"
+      }
+    ]
+  },
+  "pie_drive_stop": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "driveId",
+        "type": "string",
+        "required": false,
+        "description": "Drive id from drive_pawn (default: the most recent drive)"
+      }
+    ],
+    "contractExempt": "Ends a running pawn drive"
   },
   "pie_inject_input": {
     "category": "pie",
@@ -193,6 +770,19 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "string",
         "required": false,
         "description": "Caller-chosen hold id (minted when absent)"
+      },
+      {
+        "name": "duration_seconds",
+        "type": "number",
+        "required": false,
+        "description": "Game seconds after which the hold releases itself (default 0: held until inject_input_stop or PIE ends). Local player only",
+        "minimum": 0
+      },
+      {
+        "name": "control_rotation",
+        "type": "rotator",
+        "required": false,
+        "description": "Player controller control rotation, re-applied every frame while the hold runs. Local player only"
       },
       {
         "name": "client_id",
@@ -307,6 +897,12 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "number",
         "required": false,
         "description": "Axis value Z (default 0)"
+      },
+      {
+        "name": "control_rotation",
+        "type": "rotator",
+        "required": false,
+        "description": "New control rotation the hold re-applies every frame; sent alone it keeps the hold's value"
       }
     ],
     "contractExempt": "Changes the value of a running input hold"
@@ -476,7 +1072,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "recording_id",
         "type": "string",
         "required": false,
-        "description": "Recording id under the recordings root"
+        "description": "Recording id under the recordings root (default: the newest recording)"
       },
       {
         "name": "recording_dir",
@@ -766,6 +1362,12 @@ export const handlerSpecs: HandlerSpecs = {
         "description": "Idle frames that split input runs (default 6)"
       },
       {
+        "name": "capture_ui_pointer",
+        "type": "boolean",
+        "required": false,
+        "description": "Also record the mouse through Slate (cursor, UMG hover, click, drag, wheel) while the cursor is shown, as ui_input steps (default false)"
+      },
+      {
         "name": "recording_dir",
         "type": "string",
         "required": false,
@@ -854,6 +1456,23 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "object",
         "required": false,
         "description": "Per-path tracked-value thresholds {path: threshold}"
+      },
+      {
+        "name": "align",
+        "type": "string",
+        "required": false,
+        "description": "auto (default) pairs a's rows with b's shifted by the row offset that best matches the two trajectories, so input landing a few frames later is not read as drift; index pairs rows by index. The result's alignment reports the offset",
+        "enum": [
+          "auto",
+          "index"
+        ]
+      },
+      {
+        "name": "max_offset_rows",
+        "type": "integer",
+        "required": false,
+        "description": "align=auto: largest shift tried, in rows either way (default 30)",
+        "minimum": 0
       }
     ]
   },
@@ -968,6 +1587,20 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "string",
         "required": false,
         "description": "Recordings root, or with no id the recording folder itself (default Saved/MCPRecordings)"
+      },
+      {
+        "name": "limit",
+        "type": "integer",
+        "required": false,
+        "description": "Most frames_over_threshold entries returned (default 50)",
+        "minimum": 0
+      },
+      {
+        "name": "offset",
+        "type": "integer",
+        "required": false,
+        "description": "First frames_over_threshold entry returned",
+        "minimum": 0
       }
     ]
   },
@@ -1050,6 +1683,12 @@ export const handlerSpecs: HandlerSpecs = {
         "description": "Eject to a spectator camera during replay"
       },
       {
+        "name": "lock_input",
+        "type": "boolean",
+        "required": false,
+        "description": "Block the user's keyboard, mouse and gamepad from the PIE game while the replay runs, so only the recording drives the player; Esc, Shift+F1 and F8 still work, and monitor mode ignores it (default false)"
+      },
+      {
         "name": "time_scale",
         "type": "number",
         "required": false,
@@ -1103,6 +1742,12 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "object",
         "required": false,
         "description": "{position_cm, rotation_deg, velocity_cms, tracked_default, tracked:{path: threshold}}"
+      },
+      {
+        "name": "start_when",
+        "type": "object",
+        "required": false,
+        "description": "Hold the steps until the player can act, then resume at the matching point of the recording: {pawn_at_rest (default true: speed <= max_speed_cms, default 5, and on the ground), hold_ms (default 500), log_contains, timeout_ms (default 60000)}. Replaces settle_ms"
       }
     ],
     "contractExempt": "Arms the replayer, which drives the next PIE session"
@@ -1191,6 +1836,12 @@ export const handlerSpecs: HandlerSpecs = {
         "description": "Eject to a spectator camera during replay"
       },
       {
+        "name": "lock_input",
+        "type": "boolean",
+        "required": false,
+        "description": "Block the user's keyboard, mouse and gamepad from the PIE game while the replay runs, so only the recording drives the player; Esc, Shift+F1 and F8 still work, and monitor mode ignores it (default false)"
+      },
+      {
         "name": "time_scale",
         "type": "number",
         "required": false,
@@ -1244,6 +1895,12 @@ export const handlerSpecs: HandlerSpecs = {
         "type": "object",
         "required": false,
         "description": "{position_cm, rotation_deg, velocity_cms, tracked_default, tracked:{path: threshold}}"
+      },
+      {
+        "name": "start_when",
+        "type": "object",
+        "required": false,
+        "description": "Hold the steps until the player can act, then resume at the matching point of the recording: {pawn_at_rest (default true: speed <= max_speed_cms, default 5, and on the ground), hold_ms (default 500), log_contains, timeout_ms (default 60000)}. Replaces settle_ms"
       }
     ],
     "contractExempt": "Arms the replayer and starts PIE"
@@ -1280,7 +1937,21 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "apply",
         "type": "boolean",
         "required": false,
-        "description": "Teleport the live PIE pawn to the recorded pose (default false)"
+        "description": "Teleport the live PIE pawn to the recorded pose (default false). On a net client the server's pawn for that player moves too, so the server does not correct it back"
+      },
+      {
+        "name": "pie_instance",
+        "type": "integer",
+        "required": false,
+        "description": "With apply: FWorldContext PIEInstance whose player to move (default the active PIE world)",
+        "minimum": 0
+      },
+      {
+        "name": "client_id",
+        "type": "integer",
+        "required": false,
+        "description": "With apply: local-player index inside that PIE world (default 0)",
+        "minimum": 0
       }
     ],
     "contractExempt": "With apply it moves the live PIE pawn"
@@ -1374,7 +2045,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "steps",
         "type": "array",
         "required": true,
-        "description": "Steps, run in order: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}}",
+        "description": "Steps, run in order: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence",
         "items": "object"
       },
       {
@@ -1488,7 +2159,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "auto_stop_pie",
         "type": "boolean",
         "required": false,
-        "description": "End PIE when the replay finishes (default true)"
+        "description": "End PIE when the replay ends, finished or stopped (default true)"
       },
       {
         "name": "pie_instance",
@@ -1550,7 +2221,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "steps",
         "type": "array",
         "required": false,
-        "description": "Inline steps instead of a script asset: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}}",
+        "description": "Inline steps instead of a script asset: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence",
         "items": "object"
       },
       {
@@ -1581,7 +2252,13 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "start_pie",
         "type": "boolean",
         "required": false,
-        "description": "Start PIE when it is not running (default false)"
+        "description": "Start PIE when it is not running (default false). The run ends PIE it started when it ends, however it ends; PIE already playing is left running"
+      },
+      {
+        "name": "keep_pie",
+        "type": "boolean",
+        "required": false,
+        "description": "Leave PIE the run started running when the run ends, to inspect its end state (default false)"
       },
       {
         "name": "block_on_manual",
@@ -1610,14 +2287,14 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "pie_instance",
         "type": "integer",
         "required": false,
-        "description": "FWorldContext PIEInstance to observe (default the active PIE world)",
+        "description": "FWorldContext PIEInstance the run observes, and whose player act entries with no client drive and triggered steps on client 0 watch. Without it the observer takes the active PIE world and those entries take the editor's own player: the listen-server host, else the lowest PIE instance",
         "minimum": 0
       },
       {
         "name": "client_id",
         "type": "integer",
         "required": false,
-        "description": "Local-player index inside the selected PIE world (default 0)",
+        "description": "Local-player index inside that PIE world, for observing, client 0 act entries and client 0 triggered steps alike (default 0)",
         "minimum": 0
       },
       {
@@ -1734,7 +2411,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "steps",
         "type": "array",
         "required": false,
-        "description": "Replacement steps: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}}",
+        "description": "Replacement steps: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence",
         "items": "object"
       },
       {
@@ -1777,7 +2454,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "steps",
         "type": "array",
         "required": true,
-        "description": "Steps to check, as script_create takes them: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}}",
+        "description": "Steps to check, as script_create takes them: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence",
         "items": "object"
       },
       {
@@ -1892,6 +2569,62 @@ export const handlerSpecs: HandlerSpecs = {
       }
     ]
   },
+  "pie_send_key": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "key",
+        "type": "string",
+        "required": false,
+        "description": "FKey name: Right, Left, Up, Down, Tab, Enter, SpaceBar, Escape, Gamepad_DPad_Down, Gamepad_FaceButton_Bottom..."
+      },
+      {
+        "name": "text",
+        "type": "string",
+        "required": false,
+        "description": "Characters to type into the focused widget, one character event each, instead of a key"
+      },
+      {
+        "name": "event",
+        "type": "string",
+        "required": false,
+        "description": "press (default: down then up) | down | up",
+        "enum": [
+          "press",
+          "down",
+          "up"
+        ]
+      },
+      {
+        "name": "pie_instance",
+        "type": "integer",
+        "required": false,
+        "description": "FWorldContext::PIEInstance of the client whose UI gets the key. Omitted picks the editor's own player: the listen-server host, else the lowest client PIE instance",
+        "minimum": 0
+      },
+      {
+        "name": "client_id",
+        "type": "integer",
+        "required": false,
+        "description": "Local-player index inside the selected PIE world (default 0)",
+        "minimum": 0
+      }
+    ],
+    "choices": [
+      {
+        "mode": "exactlyOne",
+        "branches": [
+          [
+            "key"
+          ],
+          [
+            "text"
+          ]
+        ]
+      }
+    ],
+    "contractExempt": "Sends key events into the running PIE session"
+  },
   "pie_session_errors": {
     "category": "pie",
     "params": [
@@ -1972,8 +2705,84 @@ export const handlerSpecs: HandlerSpecs = {
         "required": false,
         "description": "First row",
         "minimum": 0
+      },
+      {
+        "name": "max_message_chars",
+        "type": "integer",
+        "required": false,
+        "description": "Longest message returned; longer ones are cut and marked truncated (default 500, 0 for no limit)",
+        "minimum": 0
       }
     ]
+  },
+  "pie_stream_start": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "signallingUrl",
+        "type": "string",
+        "required": true,
+        "description": "ws:// or wss:// URL of the signalling server the editor's streamer connects to"
+      },
+      {
+        "name": "streamerId",
+        "type": "string",
+        "required": false,
+        "description": "Id the streamer identifies itself with at the signalling server (default ue-mcp)"
+      },
+      {
+        "name": "source",
+        "type": "string",
+        "required": false,
+        "description": "pie (default): the PIE viewport, armed until PIE starts; level_viewport: the active level viewport; editor: the whole editor",
+        "enum": [
+          "pie",
+          "level_viewport",
+          "editor"
+        ]
+      },
+      {
+        "name": "resolution",
+        "type": "string",
+        "required": false,
+        "description": "WIDTHxHEIGHT such as 1280x720. Resizes the offscreen editor's window, or fixes the level viewport's size"
+      },
+      {
+        "name": "fps",
+        "type": "integer",
+        "required": false,
+        "description": "Encoded frame rate (default 30)",
+        "minimum": 1
+      },
+      {
+        "name": "maxBitrateKbps",
+        "type": "integer",
+        "required": false,
+        "description": "Ceiling on the WebRTC bitrate in kbps (default 4000)",
+        "minimum": 100
+      },
+      {
+        "name": "codec",
+        "type": "string",
+        "required": false,
+        "description": "Video codec (default H264)",
+        "enum": [
+          "H264",
+          "VP8",
+          "VP9",
+          "AV1"
+        ]
+      }
+    ]
+  },
+  "pie_stream_status": {
+    "category": "pie",
+    "params": []
+  },
+  "pie_stream_stop": {
+    "category": "pie",
+    "params": [],
+    "contractExempt": "Takes no parameters and stops and disarms the stream"
   },
   "pie_test_list": {
     "category": "pie",
@@ -2073,6 +2882,12 @@ export const handlerSpecs: HandlerSpecs = {
         "required": false,
         "description": "Most errors logged during the run (default 0)",
         "minimum": 0
+      },
+      {
+        "name": "start_when",
+        "type": "object",
+        "required": false,
+        "description": "Replay gate test_run uses, as replay_run's start_when"
       }
     ],
     "contractExempt": "Writes test.json beside the recording"
@@ -2096,7 +2911,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "scenario",
         "type": "object",
         "required": false,
-        "description": "Scenario object: {name, map, pie:{players, net_mode, one_process, windowless, client_fps}, join_timeout_s, settle_ms, steps:[{name, do[], expect[], forbid[], window_ms}]}; see docs/pie.md"
+        "description": "Scenario object: {name, map, pie:{players, net_mode, one_process, windowless, client_fps}, join_timeout_s, settle_ms, steps:[{name, do[], expect[{log host|client:N, pattern (regex), min, max, since step|run}], forbid[], window_ms}]}. A rule reads only lines logged after its step began unless since is run; see docs/pie.md"
       },
       {
         "name": "path",
@@ -2123,172 +2938,203 @@ export const handlerSpecs: HandlerSpecs = {
   "pie_uat_status": {
     "category": "pie",
     "params": []
+  },
+  "pie_view_trace": {
+    "category": "pie",
+    "params": [
+      {
+        "name": "playerIndex",
+        "type": "integer",
+        "required": false,
+        "description": "Local player index in the selected PIE world (default 0)"
+      },
+      {
+        "name": "pieInstance",
+        "type": "integer",
+        "required": false,
+        "description": "PIE instance id; omitted selects the active PIE world",
+        "minimum": 0
+      },
+      {
+        "name": "distance",
+        "type": "number",
+        "required": false,
+        "description": "Positive trace distance in cm (default 1000)"
+      },
+      {
+        "name": "channel",
+        "type": "string",
+        "required": false,
+        "description": "Collision channel, including project-renamed channels (default Visibility)"
+      },
+      {
+        "name": "sweepRadius",
+        "type": "number",
+        "required": false,
+        "description": "Also sweep a sphere of this radius in cm when positive"
+      },
+      {
+        "name": "traceComplex",
+        "type": "boolean",
+        "required": false,
+        "description": "Trace per-triangle collision (default false)"
+      },
+      {
+        "name": "ignoreActors",
+        "type": "array",
+        "required": false,
+        "description": "Actor labels or paths to skip",
+        "items": "string"
+      },
+      {
+        "name": "ignorePawn",
+        "type": "boolean",
+        "required": false,
+        "description": "Ignore the viewing player's pawn (default true)"
+      }
+    ]
   }
-};
-
-/** The Params: clause of each spec'd bridge method. */
-export const paramsClauses: Readonly<Record<string, string>> = {
-  pie_anim_properties: "Params: actorLabel, propertyNames?",
-  pie_anim_state: "Params: actorLabel",
-  pie_assert_eval: "Params: run_id?, output_dir?, recording_dir?, recording_id?, csv_path?, assertions?, test_path?",
-  pie_clients: "Params: none",
-  pie_console: "Params: command, client",
-  pie_inject_input: "Params: action_path, value_x?, value_y?, value_z?, client_id?, pie_instance?, client?",
-  pie_inject_input_start: "Params: action_path, value_x?, value_y?, value_z?, injection_id?, client_id?, pie_instance?, client?",
-  pie_inject_input_stop: "Params: injection_id",
-  pie_inject_input_tape: "Params: action_path, values, hz?, injection_id?, client_id?, pie_instance?, client?",
-  pie_inject_input_update: "Params: injection_id, value_x?, value_y?, value_z?",
-  pie_mark: "Params: label",
-  pie_observe_arm: "Params: profile, output_dir?, sample_hz?, client_id?, pie_instance?, pin_fps?",
-  pie_observe_disarm: "Params: none",
-  pie_observe_list: "Params: output_dir?, limit?",
-  pie_observe_read: "Params: run_id, output_dir?, file?, limit?, offset?, channels?, threshold?, include_values?, max_points?",
-  pie_observe_status: "Params: none",
-  pie_observe_stop: "Params: none",
-  pie_perf_summary: "Params: recording_id?, recording_dir?",
-  pie_profile_create: "Params: name, package_path?, onConflict?, tracked_values?, tracked_actors?, tracked_widgets?, capture_pawn_state?, capture_montage?, position_threshold_cm?, rotation_threshold_deg?, velocity_threshold_cms?, tracked_value_default_threshold?",
-  pie_profile_delete: "Params: path, confirm?",
-  pie_profile_list: "Params: directory?",
-  pie_profile_read: "Params: path",
-  pie_profile_update: "Params: path, tracked_values?, tracked_actors?, tracked_widgets?, capture_pawn_state?, capture_montage?, position_threshold_cm?, rotation_threshold_deg?, velocity_threshold_cms?, tracked_value_default_threshold?",
-  pie_record_arm: "Params: actions?, track_values?, track_actors?, axis_threshold?, sample_hz?, pin_fps?, capture_pawn_state?, capture_montage?, take_record?, client_id?, pie_instance?, rng_seed?, run_gap_frames?, recording_dir?, id?",
-  pie_record_delete: "Params: id, confirm?, recording_dir?",
-  pie_record_diff: "Params: a_id, b_id, recording_dir?, position_cm?, rotation_deg?, velocity_cms?, tracked_default?, tracked_thresholds?",
-  pie_record_disarm: "Params: none",
-  pie_record_list: "Params: recording_dir?, limit?, offset?",
-  pie_record_read: "Params: id, file?, recording_dir?, limit?, offset?",
-  pie_record_status: "Params: none",
-  pie_record_stop: "Params: none",
-  pie_remote_result: "Params: request_id (or injection_id)",
-  pie_replay_analyze: "Params: recording_id?, recording_dir?",
-  pie_replay_arm: "Params: recording_id?, sequence_path?, recording_dir?, steps?, settle_ms?, sample_hz?, rng_seed?, pin_fps?, apply_rng_seed?, record_drift?, auto_stop_pie?, eject?, time_scale?, mode?, capture_frame_every?, encode_gif?, fixed_timestep?, client_id?, pie_instance?, drift_thresholds?",
-  pie_replay_disarm: "Params: none",
-  pie_replay_run: "Params: recording_id?, sequence_path?, recording_dir?, steps?, settle_ms?, sample_hz?, rng_seed?, pin_fps?, apply_rng_seed?, record_drift?, auto_stop_pie?, eject?, time_scale?, mode?, capture_frame_every?, encode_gif?, fixed_timestep?, client_id?, pie_instance?, drift_thresholds?",
-  pie_replay_state: "Params: recording_id?, recording_dir?, at_time?, at_frame?, apply?",
-  pie_replay_status: "Params: none",
-  pie_replay_stop: "Params: none",
-  pie_scenario_scaffold: "Params: recording_id?, recording_dir?, name?, max_errors?",
-  pie_scenario_validate: "Params: scenario_path OR scenario",
-  pie_script_create: "Params: name, package_path?, steps, description?, profile?, map?, default_within_ms?, manual_only?, onConflict?",
-  pie_script_delete: "Params: path, confirm?",
-  pie_script_list: "Params: directory?",
-  pie_script_read: "Params: path",
-  pie_script_replay: "Params: run_id?, results_path?, time_scale?, auto_stop_pie?, pie_instance?, client_id?, wait?, timeout_seconds?",
-  pie_script_results: "Params: run_id?, results_path?",
-  pie_script_run: "Params: script OR steps, name?, profile?, map?, record?, start_pie?, block_on_manual?, mode?, default_within_ms?, pie_instance?, client_id?, wait?, timeout_seconds?",
-  pie_script_runs: "Params: script?, limit?, include_steps?",
-  pie_script_status: "Params: run_id?, since_seq?, wait?, timeout_seconds?",
-  pie_script_stop: "Params: run_id?, reason?",
-  pie_script_update: "Params: path, steps?, description?, profile?, map?, default_within_ms?, manual_only?",
-  pie_script_validate: "Params: steps, profile?, map?, manual_only?",
-  pie_script_values: "Params: target?, profile?, limit?",
-  pie_script_verdict: "Params: step, verdict, note?, run_id?, source?, evidence?",
-  pie_session_errors: "Params: session?, session_dir?, min_verbosity?",
-  pie_session_log: "Params: session?, session_dir?, min_verbosity?, category?, contains?, limit?, offset?",
-  pie_test_list: "Params: recording_id?, recording_dir?",
-  pie_test_run: "Params: test_path?, recording_id?, recording_dir?, name?, auto_run?",
-  pie_test_scaffold: "Params: recording_id?, recording_dir?, name?, max_position_drift_cm?, max_velocity_drift_cms?, max_rotation_drift_deg?, max_errors?",
-  pie_uat_abort: "Params: reason?",
-  pie_uat_run: "Params: scenario OR path",
-  pie_uat_status: "Params: none",
 };
 
 /** Every key the spec'd pie handlers declare, aliases included. */
 export const schema: Record<string, z.ZodType> = {
   a_id: z.string().optional().describe("First recording id"),
+  acceptanceRadius: z.number().min(0).optional().describe("Distance in cm from targetLocation that counts as arrived (default 50)"),
   action_path: z.string().optional().describe("InputAction asset path"),
   actions: z.array(z.string()).optional().describe("InputAction paths to record (default: every action bound on the pawn)"),
   actorLabel: z.string().optional().describe("Actor label or name in PIE"),
-  apply: z.boolean().optional().describe("Teleport the live PIE pawn to the recorded pose (default false)"),
+  align: z.enum(["auto","index"]).optional().describe("auto (default) pairs a's rows with b's shifted by the row offset that best matches the two trajectories, so input landing a few frames later is not read as drift; index pairs rows by index. The result's alignment reports the offset"),
+  apply: z.boolean().optional().describe("Teleport the live PIE pawn to the recorded pose (default false). On a net client the server's pawn for that player moves too, so the server does not correct it back"),
   apply_rng_seed: z.boolean().optional().describe("Re-apply the recorded seed (default true)"),
+  armed: z.array(z.string()).optional().describe("Input Actions the take records (default every action the player has a mapping for). The take replaces these tracks over the range, and keeps what they held there as history"),
   assertions: z.array(z.record(z.string(), z.unknown())).optional().describe("Predicates {name, channel|event, op, value|min+max|tol, hold, from_s, to_s, within_s, after_event, severity}; omitted reads test_path's predicates"),
   at_frame: z.number().int().min(0).optional().describe("Frame index to sample, instead of at_time"),
   at_time: z.number().optional().describe("Seconds to sample, interpolated (default: the last frame)"),
   auto_run: z.boolean().optional().describe("Drive the replay when no drift.json exists yet (default true)"),
-  auto_stop_pie: z.boolean().optional().describe("End PIE when the replay completes (replay_arm default false, replay_run default true) (pie_replay_arm, pie_replay_run). End PIE when the replay finishes (default true) (pie_script_replay)"),
+  auto_stop_pie: z.boolean().optional().describe("End PIE when the replay completes (replay_arm default false, replay_run default true) (pie_replay_arm, pie_replay_run). End PIE when the replay ends, finished or stopped (default true) (pie_script_replay)"),
   axis_threshold: z.number().optional().describe("Axis change deadzone (default 0.15)"),
   b_id: z.string().optional().describe("Second recording id"),
   block_on_manual: z.boolean().optional().describe("Hold the run at each manual block until every step in it has a verdict (default true)"),
   capture_frame_every: z.number().int().min(0).optional().describe("Capture a viewport JPEG every N steps and build a contact sheet"),
   capture_montage: z.boolean().optional().describe("Sample the active montage (pie_profile_create, pie_profile_update). Sample the active montage (default true) (pie_record_arm)"),
   capture_pawn_state: z.boolean().optional().describe("Sample the pawn transform and movement (pie_profile_create, pie_profile_update). Sample the pawn transform and movement (default true) (pie_record_arm)"),
+  capture_ui_pointer: z.boolean().optional().describe("Also record the mouse through Slate (cursor, UMG hover, click, drag, wheel) while the cursor is shown, as ui_input steps (default false)"),
   category: z.string().optional().describe("Exact log category, such as LogTemp"),
+  channel: z.string().optional().describe("Collision channel, including project-renamed channels (default Visibility)"),
   channels: z.string().optional().describe("series: comma-separated columns (default: every t:* plus speed2d, gpu_ms, game_ms)"),
+  check: z.string().optional().describe("Id of the manual check awaiting its verdict"),
   client: z.number().int().optional().describe("Remote player 1..N (join order) (pie_console). 1..N relays to that remote player (join order) over the game connection, including separate-process clients; 0 or absent uses the local player (pie_inject_input, pie_inject_input_start, pie_inject_input_tape)"),
-  client_id: z.number().int().min(0).optional().describe("Local-player index inside the selected PIE world (default 0)"),
+  client_id: z.number().int().min(0).optional().describe("Local-player index inside that PIE world (default 0) (pie_clip_record, pie_clip_run). Local-player index inside the selected PIE world (default 0) (pie_inject_input, pie_inject_input_start, pie_inject_input_tape, pie_observe_arm, pie_record_arm, pie_replay_arm, pie_replay_run, pie_script_replay, pie_send_key). With apply: local-player index inside that PIE world (default 0) (pie_replay_state). Local-player index inside that PIE world, for observing, client 0 act entries and client 0 triggered steps alike (default 0) (pie_script_run)"),
+  clip: z.record(z.string(), z.unknown()).optional().describe("The clip as JSON: {rate (frames per second, default 60), length (frames, 0 ends at the last thing on it), grid (frame | 1/N | free), map, profile, description, fixed_timestep (default true), seed, hold_timeout (frames), regions: [{id?, name, start, end}], tracks: [{action (Input Action path), type: bool|axis1d|axis2d|axis3d, notes: [{id?, start, length, value? (axis tracks)}], keys: [{id?, t, v, interp?: linear|constant|cubic}] (axis tracks)}], events: [{id?, at, do (an act entry: place, console, capture, key, press, hold, tape, inject; or an arrange entry: {kind: spawn|set|call, ...})}], checks: [{id?, name?, start, length, mode: by_end|throughout|hold, expect: {value, op, target?} | manual: true with instruction}]}. Times are frames at rate. A track holds the raw value that reaches the Input Action, before its own modifiers and triggers (pie_clip_create, pie_clip_validate). An inline clip instead of an asset, as clip_create takes it (pie_clip_run). The whole clip as JSON, replacing the stored one (pie_clip_update)"),
+  codec: z.enum(["H264","VP8","VP9","AV1"]).optional().describe("Video codec (default H264)"),
   command: z.string().optional().describe("Console command"),
   confirm: z.boolean().optional().describe("Must be true to delete"),
   contains: z.string().optional().describe("Substring the message must contain"),
+  control_rotation: z.object({ pitch: z.number(), yaw: z.number(), roll: z.number() }).optional().describe("Player controller control rotation, re-applied every frame while the hold runs. Local player only (pie_inject_input_start). New control rotation the hold re-applies every frame; sent alone it keeps the hold's value (pie_inject_input_update)"),
   csv_path: z.string().optional().describe("Explicit per-frame series CSV"),
   default_within_ms: z.number().int().min(1).optional().describe("Default auto-step window in game ms (default 5000) (pie_script_create). Default auto-step window in game ms; overrides the script's (default 5000) (pie_script_run). Default auto-step window in game ms (pie_script_update)"),
   description: z.string().optional().describe("What the script tests"),
-  directory: z.string().optional().describe("Content path prefix (default /Game) (pie_profile_list). Content folder to list under (default /Game) (pie_script_list)"),
+  direction: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe("World direction to push movement input in every frame"),
+  directory: z.string().optional().describe("Content folder to list under (default /Game) (pie_clip_list, pie_script_list). Content path prefix (default /Game) (pie_profile_list)"),
+  distance: z.number().optional().describe("Positive trace distance in cm (default 1000)"),
   drift_thresholds: z.record(z.string(), z.unknown()).optional().describe("{position_cm, rotation_deg, velocity_cms, tracked_default, tracked:{path: threshold}}"),
+  driveId: z.string().optional().describe("Caller-chosen drive id (minted when absent) (pie_drive_pawn). Drive id from drive_pawn (default: the most recent drive) (pie_drive_status, pie_drive_stop)"),
+  duration_seconds: z.number().min(0).optional().describe("Game seconds after which the hold releases itself (default 0: held until inject_input_stop or PIE ends). Local player only"),
+  durationSeconds: z.number().min(0).max(600).optional().describe("Real seconds to drive before ending as completed or timeout (default 5, at most 600)"),
   eject: z.boolean().optional().describe("Eject to a spectator camera during replay"),
   encode_gif: z.boolean().optional().describe("Also encode an animated GIF (default false)"),
+  event: z.enum(["press","down","up"]).optional().describe("press (default: down then up) | down | up"),
   evidence: z.object({ note: z.string().describe("What was observed"), captures: z.array(z.string()).optional().describe("Capture files that show it: absolute, or relative to the run's output_dir; each must exist") }).optional().describe("What the verdict rests on; required when source is agent"),
   file: z.string().optional().describe("Artifact to read; series returns per-channel time series (default manifest) (pie_observe_read). Artifact to read (default manifest) (pie_record_read)"),
-  fixed_timestep: z.boolean().optional().describe("Fixed 1/pin_fps delta during replay (default false)"),
+  fixed_timestep: z.boolean().optional().describe("Fixed frame deltas: to the next recorded frame where the clip has frame_times, else 1/rate (default the clip's fixed_timestep, true unless set) (pie_clip_run). Fixed 1/pin_fps delta during replay (default false) (pie_replay_arm, pie_replay_run)"),
+  fps: z.number().int().min(1).optional().describe("Encoded frame rate (default 30)"),
+  from_check: z.string().optional().describe("Punch in at this hold check's frame instead, and record until clip_record_stop"),
   hz: z.number().optional().describe("Playback rate (default 60)"),
   id: z.string().optional().describe("Recording id (default: a timestamp) (pie_record_arm). Recording id (pie_record_delete, pie_record_read)"),
+  ignoreActors: z.array(z.string()).optional().describe("Actor labels or paths to skip"),
+  ignorePawn: z.boolean().optional().describe("Ignore the viewing player's pawn (default true)"),
   include_steps: z.boolean().optional().describe("Each run's per-step results (default true)"),
   include_values: z.boolean().optional().describe("series: include the downsampled values (default false)"),
+  includeSamples: z.boolean().optional().describe("Include the sampled track (default true)"),
   injection_id: z.string().optional().describe("Caller-chosen hold id (minted when absent) (pie_inject_input_start). Hold or tape id to stop (pie_inject_input_stop). Caller-chosen tape id (minted when absent) (pie_inject_input_tape). Hold id from inject_input_start (pie_inject_input_update). Alias for request_id (pie_remote_result)"),
+  keep_pie: z.boolean().optional().describe("Leave PIE the run started running when the run ends (default false) (pie_clip_run). Leave PIE the run started running when the run ends, to inspect its end state (default false) (pie_script_run)"),
+  key: z.string().optional().describe("FKey name: Right, Left, Up, Down, Tab, Enter, SpaceBar, Escape, Gamepad_DPad_Down, Gamepad_FaceButton_Bottom..."),
   label: z.string().optional().describe("Marker label"),
-  limit: z.number().int().min(1).optional().describe("Most rows (default 200) (pie_observe_list, pie_record_list, pie_session_log). csv/tracked: most rows (default 1000) (pie_observe_read). csv: most rows (default 1000) (pie_record_read). Most runs, newest first (default 50) (pie_script_runs). Most entries per list (default 400) (pie_script_values)"),
+  limit: z.number().int().optional().describe("Most rows (default 200) (pie_observe_list, pie_record_list, pie_session_log). csv/tracked: most rows (default 1000) (pie_observe_read). csv: most rows (default 1000) (pie_record_read). Most frames_over_threshold entries returned (default 50) (pie_replay_analyze). Most runs, newest first (default 50) (pie_script_runs). Most entries per list (default 400) (pie_script_values)"),
+  lock_input: z.boolean().optional().describe("Keep the person's keyboard, mouse and gamepad out of PIE while the clip plays (default true) (pie_clip_run). Block the user's keyboard, mouse and gamepad from the PIE game while the replay runs, so only the recording drives the player; Esc, Shift+F1 and F8 still work, and monitor mode ignores it (default false) (pie_replay_arm, pie_replay_run)"),
   manual_only: z.boolean().optional().describe("Every step is judged by a verdict: allows a script with no auto step that has an expect (default false)"),
   map: z.string().optional().describe("Level the script plays in, as a package or object path such as /Game/Maps/L_Arena. A run opens it before PIE and refuses when the open level has unsaved changes; empty plays whatever level is open (pie_script_create). Level to open before PIE; overrides the script's. Mode manual leaves the open level as it is (pie_script_run). Level the script plays in; empty clears it (pie_script_update). Level the script would play in (pie_script_validate)"),
   max_errors: z.number().int().min(0).optional().describe("no-errors predicate threshold (default 0) (pie_scenario_scaffold). Most errors logged during the run (default 0) (pie_test_scaffold)"),
+  max_message_chars: z.number().int().min(0).optional().describe("Longest message returned; longer ones are cut and marked truncated (default 500, 0 for no limit)"),
+  max_offset_rows: z.number().int().min(0).optional().describe("align=auto: largest shift tried, in rows either way (default 30)"),
   max_points: z.number().int().min(1).optional().describe("series: most values per channel (default 500)"),
   max_position_drift_cm: z.number().optional().describe("Most position drift allowed (default 10)"),
   max_rotation_drift_deg: z.number().optional().describe("Most rotation drift allowed (default 5)"),
   max_velocity_drift_cms: z.number().optional().describe("Most velocity drift allowed (default 50)"),
+  maxBitrateKbps: z.number().int().min(100).optional().describe("Ceiling on the WebRTC bitrate in kbps (default 4000)"),
   min_verbosity: z.string().optional().describe("Lowest severity kept (default warning) (pie_session_errors). Lowest severity kept (default log) (pie_session_log)"),
-  mode: z.string().optional().describe("replay drives input; monitor only samples (default replay) (pie_replay_arm, pie_replay_run). full (default) plays the script in PIE; manual starts no PIE, observer or recording, leaves auto steps unchecked and puts every manual step up for its verdict at once (pie_script_run)"),
-  name: z.string().optional().describe("Asset name (pie_profile_create, pie_script_create). Scenario name (default scenario) (pie_scenario_scaffold). Name for an inline run (default inline) (pie_script_run). Test name (default repro) (pie_test_run, pie_test_scaffold)"),
+  mode: z.string().optional().describe("input (default): movement input on the pawn; navigate: a navmesh move from the player controller, needs targetLocation (pie_drive_pawn). replay drives input; monitor only samples (default replay) (pie_replay_arm, pie_replay_run). full (default) plays the script in PIE; manual starts no PIE, observer or recording, leaves auto steps unchecked and puts every manual step up for its verdict at once (pie_script_run)"),
+  name: z.string().optional().describe("Asset name (pie_clip_create, pie_profile_create, pie_script_create). The run's name (default the asset name, or inline) (pie_clip_run). Scenario name (default scenario) (pie_scenario_scaffold). Name for an inline run (default inline) (pie_script_run). Test name (default repro) (pie_test_run, pie_test_scaffold)"),
   note: z.string().optional().describe("Tester's note"),
-  offset: z.number().int().min(0).optional().describe("csv/tracked: first row (pie_observe_read). Rows to skip (pie_record_list). csv: first row (pie_record_read). First row (pie_session_log)"),
-  onConflict: z.string().optional().describe("What to do when the asset exists (default skip) (pie_profile_create). When the asset exists: skip (default), update or replace (overwrite it), error (pie_script_create)"),
+  offset: z.number().int().min(0).optional().describe("csv/tracked: first row (pie_observe_read). Rows to skip (pie_record_list). csv: first row (pie_record_read). First frames_over_threshold entry returned (pie_replay_analyze). First row (pie_session_log)"),
+  onConflict: z.string().optional().describe("When the asset exists: skip (default) returns it untouched, replace overwrites it, error refuses (pie_clip_create). What to do when the asset exists (default skip) (pie_profile_create). When the asset exists: skip (default), update or replace (overwrite it), error (pie_script_create)"),
+  ops: z.array(z.record(z.string(), z.unknown())).optional().describe("Edits applied in order, all or none: {op: add, kind: note|key|track|check|event|region, ...the thing's fields (track names the Input Action a note or key goes on)} | {op: move, id, to | by} | {op: trim, id, start?, length? | end?} | {op: set, id, ...fields} | {op: delete, id} (a track by its action) | {op: quantize, grid?, track? | ids?} | {op: set_clip, ...clip fields}. Times snap to the clip's grid"),
   output_dir: z.string().optional().describe("Observation root (default Saved/MCPObservations)"),
-  package_path: z.string().optional().describe("Content folder (default /Game/Observation) (pie_profile_create). Package folder (default /Game/PIEStudio/Scripts) (pie_script_create)"),
-  path: z.string().optional().describe("Profile asset path (pie_profile_delete, pie_profile_read, pie_profile_update). Test script asset path (pie_script_delete, pie_script_read, pie_script_update). Scenario JSON file, relative to the project directory (pie_uat_run)"),
-  pie_instance: z.number().int().min(0).optional().describe("FWorldContext::PIEInstance, a non-negative integer. Omitted picks the active PlayWorld, then the first PIE world with the player; an explicit value never falls back (pie_inject_input, pie_inject_input_start, pie_inject_input_tape, pie_observe_arm, pie_record_arm, pie_replay_arm, pie_replay_run). FWorldContext PIEInstance to observe (default the active PIE world) (pie_script_replay, pie_script_run)"),
+  package_path: z.string().optional().describe("Package folder (default /Game/PIEStudio/Clips) (pie_clip_create). Content folder (default /Game/Observation) (pie_profile_create). Package folder (default /Game/PIEStudio/Scripts) (pie_script_create)"),
+  path: z.string().optional().describe("Playtest clip asset path (pie_clip_delete, pie_clip_edit, pie_clip_read, pie_clip_run, pie_clip_update). Playtest clip asset path the take goes into; create an empty clip first to record a new one (pie_clip_record). A stored clip to check (pie_clip_validate). Profile asset path (pie_profile_delete, pie_profile_read, pie_profile_update). Test script asset path (pie_script_delete, pie_script_read, pie_script_update). Scenario JSON file, relative to the project directory (pie_uat_run)"),
+  pie_instance: z.number().int().min(0).optional().describe("FWorldContext PIEInstance of the player being recorded (default the editor's own player) (pie_clip_record). FWorldContext PIEInstance whose player the clip drives and observes (default the editor's own player) (pie_clip_run). FWorldContext::PIEInstance, a non-negative integer. Omitted picks the active PlayWorld, then the first PIE world with the player; an explicit value never falls back (pie_inject_input, pie_inject_input_start, pie_inject_input_tape, pie_observe_arm, pie_record_arm, pie_replay_arm, pie_replay_run). With apply: FWorldContext PIEInstance whose player to move (default the active PIE world) (pie_replay_state). FWorldContext PIEInstance to observe (default the active PIE world) (pie_script_replay). FWorldContext PIEInstance the run observes, and whose player act entries with no client drive and triggered steps on client 0 watch. Without it the observer takes the active PIE world and those entries take the editor's own player: the listen-server host, else the lowest PIE instance (pie_script_run). FWorldContext::PIEInstance of the client whose UI gets the key. Omitted picks the editor's own player: the listen-server host, else the lowest client PIE instance (pie_send_key)"),
+  pieInstance: z.number().int().min(0).optional().describe("FWorldContext::PIEInstance, a non-negative integer. Omitted picks the active PlayWorld, then the first PIE world with the player; an explicit value never falls back (pie_drive_pawn). PIE instance id; omitted selects the active PIE world (pie_view_trace)"),
   pin_fps: z.number().int().optional().describe("Pin PIE fps while observing (pie_observe_arm). Pin PIE fps for reproducibility (default sample_hz) (pie_record_arm). Pin PIE fps during replay (pie_replay_arm, pie_replay_run)"),
+  planar: z.boolean().optional().describe("Steer and measure arrival on the XY plane (default true); false for flying or swimming pawns"),
+  playerIndex: z.number().int().optional().describe("Local player index in the PIE world (default 0) (pie_drive_pawn). Local player index in the selected PIE world (default 0) (pie_view_trace)"),
   position_cm: z.number().optional().describe("Position drift threshold (default 5)"),
   position_threshold_cm: z.number().optional().describe("Position drift threshold"),
   profile: z.string().optional().describe("Observation profile asset path (pie_observe_arm, pie_script_create). Observation profile asset path; overrides the script's (pie_script_run). Observation profile asset path; empty clears it (pie_script_update). Observation profile asset path the script would use (pie_script_validate). Observation profile asset path whose tracked values to list (pie_script_values)"),
   propertyNames: z.array(z.string()).optional().describe("Property names to read (default: all)"),
-  reason: z.string().optional().describe("Recorded as the run's stop reason (pie_script_stop). Why the run is ended, recorded in the report (pie_uat_abort)"),
+  reason: z.string().optional().describe("Recorded as the run's stop reason (pie_clip_stop, pie_script_stop). Why the run is ended, recorded in the report (pie_uat_abort)"),
   record: z.boolean().optional().describe("Record input so pie_script_replay can rerun it (default true)"),
   record_drift: z.boolean().optional().describe("Record drift against the source (default true)"),
   recording_dir: z.string().optional().describe("Recording or replay folder (resolves recording.csv) (pie_assert_eval). Recordings root, or with no id the recording folder itself (default Saved/MCPRecordings) (pie_perf_summary, pie_replay_analyze, pie_replay_arm, pie_replay_run, pie_replay_state, pie_scenario_scaffold, pie_test_list, pie_test_run, pie_test_scaffold). Recordings root (default Saved/MCPRecordings) (pie_record_arm, pie_record_delete, pie_record_diff, pie_record_list, pie_record_read)"),
-  recording_id: z.string().optional().describe("Recording id under the recordings root"),
+  recording_id: z.string().optional().describe("Recording id under the recordings root (pie_assert_eval, pie_replay_analyze, pie_replay_arm, pie_replay_run, pie_replay_state, pie_scenario_scaffold, pie_test_list, pie_test_run, pie_test_scaffold). Recording id under the recordings root (default: the newest recording) (pie_perf_summary)"),
+  region: z.string().optional().describe("Punch in at this region's start and out at its end. The clip plays up to the punch-in with the person's input locked out (pie_clip_record). Region id: judge only its checks and stop at its end. Playback still starts at frame 0, since the state at a region's start comes from playing what comes before it (pie_clip_run)"),
   request_id: z.string().optional().describe("injection_id or request_id a relayed call returned"),
+  resolution: z.string().optional().describe("WIDTHxHEIGHT such as 1280x720. Resizes the offscreen editor's window, or fixes the level viewport's size"),
   results_path: z.string().optional().describe("results.json of the run to replay, instead of a run id (pie_script_replay). results.json path, instead of a run id (pie_script_results)"),
   rng_seed: z.number().optional().describe("Seed the stream RNG for reproducible runs (pie_record_arm). Inline steps: RNG seed (pie_replay_arm, pie_replay_run)"),
   rotation_deg: z.number().optional().describe("Rotation drift threshold (default 2)"),
   rotation_threshold_deg: z.number().optional().describe("Rotation drift threshold"),
   run_gap_frames: z.number().int().optional().describe("Idle frames that split input runs (default 6)"),
-  run_id: z.string().optional().describe("Observation run id (resolves observation.csv under output_dir) (pie_assert_eval). Observation run id (pie_observe_read). Finished run to replay (default the last run) (pie_script_replay). Script run id (default the current or last run) (pie_script_results, pie_script_status). Run to stop; must be the active run when given (pie_script_stop). Run the step belongs to (default the current or last run) (pie_script_verdict)"),
+  run_id: z.string().optional().describe("Observation run id (resolves observation.csv under output_dir) (pie_assert_eval). Clip run id (default the current or last run) (pie_clip_status). Observation run id (pie_observe_read). Finished run to replay (default the last run) (pie_script_replay). Script run id (default the current or last run) (pie_script_results, pie_script_status). Run to stop; must be the active run when given (pie_script_stop). Run the step belongs to (default the current or last run) (pie_script_verdict)"),
   sample_hz: z.number().int().min(1).optional().describe("Sample rate (default 60) (pie_observe_arm, pie_record_arm). Inline steps: sample rate (default 60) (pie_replay_arm, pie_replay_run)"),
-  scenario: z.record(z.string(), z.unknown()).optional().describe("Inline scenario object (pie_scenario_validate). Scenario object: {name, map, pie:{players, net_mode, one_process, windowless, client_fps}, join_timeout_s, settle_ms, steps:[{name, do[], expect[], forbid[], window_ms}]}; see docs/pie.md (pie_uat_run)"),
+  sampleEvery: z.number().min(0).optional().describe("Seconds between track samples; 0 samples every frame (default 0.1)"),
+  scale: z.number().min(-1).max(1).optional().describe("Movement input scale (default 1)"),
+  scenario: z.record(z.string(), z.unknown()).optional().describe("Inline scenario object (pie_scenario_validate). Scenario object: {name, map, pie:{players, net_mode, one_process, windowless, client_fps}, join_timeout_s, settle_ms, steps:[{name, do[], expect[{log host|client:N, pattern (regex), min, max, since step|run}], forbid[], window_ms}]}. A rule reads only lines logged after its step began unless since is run; see docs/pie.md (pie_uat_run)"),
   scenario_path: z.string().optional().describe("Path to a scenario.json"),
   script: z.string().optional().describe("Test script asset path (pie_script_run). Test script asset path: only that script's runs (pie_script_runs)"),
   sequence_path: z.string().optional().describe("Explicit sequence.json path"),
   session: z.string().optional().describe("Session id under Saved/MCPSessions (default: the live or most recent session)"),
   session_dir: z.string().optional().describe("Absolute session folder, overriding session"),
   settle_ms: z.number().int().min(0).optional().describe("Settle delay before playback (default 500)"),
+  signallingUrl: z.string().optional().describe("ws:// or wss:// URL of the signalling server the editor's streamer connects to"),
   since_seq: z.number().int().min(0).optional().describe("Only events with a larger seq (default 0, every event)"),
-  source: z.enum(["human","agent","elicitation","action"]).optional().describe("Who judged the step: human (default) or agent. An agent verdict needs evidence and is refused on a step with agent_judgeable false. elicitation is the verdict form's human channel, action an alias of human"),
-  start_pie: z.boolean().optional().describe("Start PIE when it is not running (default false)"),
+  source: z.string().optional().describe("Who judged it: human (default) or agent, which needs evidence and is refused on a check with agent_judgeable false (pie_clip_verdict). Who judged the step: human (default) or agent. An agent verdict needs evidence and is refused on a step with agent_judgeable false. elicitation is the verdict form's human channel, action an alias of human (pie_script_verdict). pie (default): the PIE viewport, armed until PIE starts; level_viewport: the active level viewport; editor: the whole editor (pie_stream_start)"),
+  start_pie: z.boolean().optional().describe("Start PIE when it is not running (default false). The run ends PIE it started when it ends (pie_clip_run). Start PIE when it is not running (default false). The run ends PIE it started when it ends, however it ends; PIE already playing is left running (pie_script_run)"),
+  start_when: z.record(z.string(), z.unknown()).optional().describe("Hold the steps until the player can act, then resume at the matching point of the recording: {pawn_at_rest (default true: speed <= max_speed_cms, default 5, and on the ground), hold_ms (default 500), log_contains, timeout_ms (default 60000)}. Replaces settle_ms (pie_replay_arm, pie_replay_run). Replay gate test_run uses, as replay_run's start_when (pie_test_scaffold)"),
   step: z.number().int().min(0).optional().describe("Manual step index, 0-based"),
-  steps: z.array(z.record(z.string(), z.unknown())).optional().describe("Inline step array, instead of a recording (pie_replay_arm, pie_replay_run). Steps, run in order: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}} (pie_script_create). Inline steps instead of a script asset: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}} (pie_script_run). Replacement steps: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}} (pie_script_update). Steps to check, as script_create takes them: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?}} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values}} | {client?, console} | {client?, capture} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible), op: decreasing|increasing|eq|gt|lt|visible|exists, target (number for eq/gt/lt, boolean for visible/exists, default true), within_ms}} (pie_script_validate)"),
+  steps: z.array(z.record(z.string(), z.unknown())).optional().describe("Inline step array, instead of a recording (pie_replay_arm, pie_replay_run). Steps, run in order: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence (pie_script_create). Inline steps instead of a script asset: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence (pie_script_run). Replacement steps: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence (pie_script_update). Steps to check, as script_create takes them: {instruction, judge: auto|manual (default auto), agent_judgeable (manual steps: false means only a person gives the verdict, default true), resolve_in_pie (true: expect.value and the actors arrange and act name only resolve once PIE runs, so script_create and script_update do not check them), arrange: [{kind: spawn, class, at?, rotation?, scale?} | {kind: set, target, path, value} | {kind: call, target, func, args?}] (run when the step starts), act: [{client?, place: {at, offset?, face?} | {location, yaw?} (location and offset as [x, y, z] or {x, y, z})} | {client?, press: {action, frames?}} | {client?, inject: {action, value}} | {client?, hold: {action, value, ms}} | {client?, tape: {action, values, hz?}} | {client?, console} | {client?, capture} | {key: {key | text, event?}} | {wait_ms}] (run after arrange, as uat_run runs a step's do; within_ms counts from its end), expect: {value (tracked value path or last segment, actor id for exists, widget for visible, Input Action asset path for triggered), op: decreasing|increasing|eq|gt|lt|visible|exists|triggered, target (number for eq/gt/lt, boolean for visible/exists, default true, optional least change for decreasing/increasing; none for triggered), within_ms (triggered: 0 or absent waits with no timeout), client (triggered only: the player whose input is watched, 0 the editor's own player (default), 1..N a remote player, as act counts them)}}. triggered passes on the first fresh trigger of the action after act ends (input still held when the window opens does not count) and records triggered_at_ms and action_value as evidence (pie_script_validate)"),
+  stopOnMapChange: z.boolean().optional().describe("End the drive as map_changed when the player arrives in another level (default false: keep driving there)"),
+  streamerId: z.string().optional().describe("Id the streamer identifies itself with at the signalling server (default ue-mcp)"),
+  sweepRadius: z.number().optional().describe("Also sweep a sphere of this radius in cm when positive"),
   take_record: z.boolean().optional().describe("Also drive Take Recorder (default false)"),
   target: z.string().optional().describe("Actor class or Blueprint to report on: its actors in the level, and whether it is the player pawn"),
+  targetLocation: z.object({ x: z.number(), y: z.number(), z: z.number() }).optional().describe("World point to steer toward; the drive ends as arrived within acceptanceRadius"),
   test_path: z.string().optional().describe("Scenario json whose predicates block is evaluated when assertions is omitted (pie_assert_eval). Explicit test.json path (pie_test_run)"),
+  text: z.string().optional().describe("The clip in its compact text form, one thing per line: clip rate=60 length=600 | region <id> <start> <end> \"name\" | track <action> <type> followed by indented note <id> <start> <length> [value] and key <id> <t> <value> [interp] lines | event <id> <at> {json} | check <id> <start> <length> <by_end|throughout|hold> <value> <op> [target] | check <id> <start> <length> manual \"question\". Use - for an id to have one assigned (pie_clip_create, pie_clip_validate). An inline clip in its compact text form (pie_clip_run). The whole clip in its compact text form, replacing the stored one (pie_clip_update). Characters to type into the focused widget, one character event each, instead of a key (pie_send_key)"),
   threshold: z.number().optional().describe("series: report the first frame where |value| exceeds this"),
   time_scale: z.number().optional().describe("Playback speed multiplier (default 1) (pie_replay_arm, pie_replay_run). Global time dilation during the replay (default 1) (pie_script_replay)"),
-  timeout_seconds: z.number().min(0).optional().describe("Most seconds to wait when wait is set"),
+  timeout_seconds: z.number().min(0).optional().describe("Most seconds wait holds the answer (default 600) (pie_clip_run, pie_clip_status). Most seconds to wait when wait is set (pie_script_replay, pie_script_run, pie_script_status)"),
+  timeoutSeconds: z.number().min(0).optional().describe("Longest wait=true waits (default durationSeconds + 30)"),
+  traceComplex: z.boolean().optional().describe("Trace per-triangle collision (default false)"),
   track_actors: z.array(z.string()).optional().describe("Actor ids sampled for position, rotation and velocity"),
   track_values: z.array(z.string()).optional().describe("Dotted value paths sampled each frame; sub:<Class>.<path> reads a subsystem, bone:/bonecs:<Bone>.<channel> a bone"),
   tracked_actors: z.array(z.string()).optional().describe("Actor ids to track (pie_profile_create). Replaces the tracked actors (pie_profile_update)"),
@@ -2304,8 +3150,8 @@ export const schema: Record<string, z.ZodType> = {
   velocity_cms: z.number().optional().describe("Velocity drift threshold (default 25)"),
   velocity_threshold_cms: z.number().optional().describe("Velocity drift threshold"),
   verdict: z.enum(["pass","fail","skip"]).optional().describe("Verdict"),
-  wait: z.boolean().optional().describe("Block until the run finishes or awaits a verdict"),
+  wait: z.boolean().optional().describe("Answer once the run finishes, stops or awaits a verdict (default false) (pie_clip_run). Answer once the run finishes, stops or awaits a verdict (pie_clip_status). Return only when the drive ends, with its whole track (default true) (pie_drive_pawn). Block until the run finishes or awaits a verdict (pie_script_replay, pie_script_run, pie_script_status)"),
 };
 
 /** Declare an action for a spec'd bridge method: effect, summary, method. */
-export const specBp = makeSpecBp(paramsClauses, handlerSpecs);
+export const specBp = makeSpecBp(handlerSpecs);
