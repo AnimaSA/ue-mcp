@@ -17008,6 +17008,21 @@
       "tests": [
         {
           "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "drives an AI pawn through move, action and value lanes, and the checks on it pass"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "plays a clip that names no performer on a hub track that drives the pawn"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "records where the pawn went and the calls it took into armed lanes"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/pie-clip-format.test.ts",
           "test": "clip_create saves the text form, clip_read gives it back as JSON and text, and clip_list finds it"
         },
@@ -17080,6 +17095,16 @@
       "tests": [
         {
           "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "drives an AI pawn through move, action and value lanes, and the checks on it pass"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "records where the pawn went and the calls it took into armed lanes"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/pie-clip-format.test.ts",
           "test": "clip_create saves the text form, clip_read gives it back as JSON and text, and clip_list finds it"
         },
@@ -17113,6 +17138,11 @@
       "tests": [
         {
           "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "records where the pawn went and the calls it took into armed lanes"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/pie-clip-record.test.ts",
           "test": "a take over one region replaces only that region's armed tracks and keeps the old notes as history"
         },
@@ -17144,6 +17174,11 @@
       "tests": [
         {
           "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "drives an AI pawn through move, action and value lanes, and the checks on it pass"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/pie-clip-record.test.ts",
           "test": "records the person's input as notes and curves, and the take replays against itself within the drift thresholds"
         },
@@ -17170,6 +17205,11 @@
         {
           "suite": "live",
           "file": "tests/live/pie-clip-run.test.ts",
+          "test": "refuses at once without start_pie when PIE is not running, saying how to proceed, and arms nothing (#2126)"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-run.test.ts",
           "test": "region plays from frame 0 but judges only that region and stops at its end"
         }
       ]
@@ -17180,6 +17220,16 @@
       "registeredIn": "PIEHandlers_Clip.cpp",
       "status": "covered",
       "tests": [
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "drives an AI pawn through move, action and value lanes, and the checks on it pass"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "records where the pawn went and the calls it took into armed lanes"
+        },
         {
           "suite": "live",
           "file": "tests/live/pie-clip-record.test.ts",
@@ -17209,6 +17259,11 @@
           "suite": "live",
           "file": "tests/live/pie-clip-run.test.ts",
           "test": "plays on a fixed timestep and every check passes, region by region, each action's trigger and modifier run once"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-run.test.ts",
+          "test": "refuses at once without start_pie when PIE is not running, saying how to proceed, and arms nothing (#2126)"
         },
         {
           "suite": "live",
@@ -17410,6 +17465,11 @@
         },
         {
           "suite": "live",
+          "file": "tests/live/hub-arrangement.test.ts",
+          "test": "places, duplicates and trims instances, builds a scene, and runs it to a pass"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/map-switch-play-session.test.ts",
           "test": "create_new_level refuses, creates nothing, and leaves the session running"
         },
@@ -17550,6 +17610,21 @@
         },
         {
           "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "drives an AI pawn through move, action and value lanes, and the checks on it pass"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "plays a clip that names no performer on a hub track that drives the pawn"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-actor-lanes.test.ts",
+          "test": "records where the pawn went and the calls it took into armed lanes"
+        },
+        {
+          "suite": "live",
           "file": "tests/live/pie-clip-record.test.ts",
           "test": "a take over one region replaces only that region's armed tracks and keeps the old notes as history"
         },
@@ -17577,6 +17652,11 @@
           "suite": "live",
           "file": "tests/live/pie-clip-run.test.ts",
           "test": "plays on a fixed timestep and every check passes, region by region, each action's trigger and modifier run once"
+        },
+        {
+          "suite": "live",
+          "file": "tests/live/pie-clip-run.test.ts",
+          "test": "refuses at once without start_pie when PIE is not running, saying how to proceed, and arms nothing (#2126)"
         },
         {
           "suite": "live",

@@ -36,6 +36,8 @@ import {
   checkId,
   checkStateOf,
   goalChecksDeep,
+  goalParents,
+  requiresOf,
   isResult,
   leafName,
   qaEnded,
@@ -43,6 +45,12 @@ import {
   qaScriptKey,
   requirementsKey,
   rollUpGoals,
+  scriptReserveMs,
+  arrangementOfRunTarget,
+  arrangementRunTarget,
+  rollUpStatuses,
+  type ArrangementInfo,
+  type ArrangementsView,
   type CheckDetail,
   type CheckMeta,
   type CheckRef,
@@ -79,9 +87,12 @@ import { EditorLease, ON_EDITOR, occupancyOf, type OccupancySignals } from "./le
 import { ProjectWatch } from "./project-watch.js";
 import { readProvenanceFile, readResults, readResultsFile, readSeries } from "./evidence.js";
 import { provenanceAtStart, scriptHashOf, ueMcpProvenance, withUeMcp, workspaceNow } from "./provenance.js";
-import { planOptionsOf, scopeOf } from "./scope.js";
+import { fromOf, planOptionsOf, scopeOf } from "./scope.js";
 import { scheduleDraftOf, scheduleTurn, scheduleUpdated, withNext } from "./schedules.js";
 import { answerOf, bad, checkOfId, conflict, failureOf, isObject, linkOf, notFound } from "./util.js";
+import { ArrangementRunner } from "./arrangement-runner.js";
+import { ClipLibrary } from "./clip-library.js";
+import { SetService, setItemOf } from "./set-service.js";
 
 /** How often the queue and the runs the hub may have missed are looked at. */
 export const TICK_MS = 30_000;
@@ -167,6 +178,11 @@ export class Hub {
   /** The runs behind every status: this computer's own (RunIndex), the one store built so far. */
   readonly runs: EvidenceStore;
   readonly queue: PlanQueue;
+  /** The set the Session and Arrangement views edit (#2113). */
+  readonly set: SetService;
+  /** Plays track, scene, slot and arrangement runs. */
+  readonly arrangements: ArrangementRunner;
+  private readonly library: ClipLibrary;
   private readonly now: () => number;
   private readonly unsubscribe: Array<() => void> = [];
   private timer: NodeJS.Timeout | null = null;
@@ -199,8 +215,23 @@ export class Hub {
   constructor(private readonly o: HubOptions) {
     this.now = o.now ?? Date.now;
     const iso = () => new Date(this.now()).toISOString();
-    this.goals = new Goals({ store: o.goalStore ?? new GoalFiles(o.host.dataDir, iso), projectDir: o.host.projectDir, legacySignOffs: path.join(o.host.dataDir, "hub", "sign-offs.json"), now: iso, changed: (goalId) => this.changed(["goals", "checks", "attention"], { goalId }) });
+    this.goals = new Goals({ store: o.goalStore ?? new GoalFiles(o.host.dataDir, iso), projectDir: o.host.projectDir, legacySignOffs: path.join(o.host.dataDir, "hub", "sign-offs.json"), now: iso, changed: (goalId) => this.changed(["goals", "checks", "attention"], { goalId }), arrangementEnd: (a) => this.set.end(a) });
     this.runs = new RunIndex({ dataDir: o.host.dataDir, now: iso, changed: (runId) => this.changed(["runs", "checks", "goals", "attention"], { runId }), log: o.host.log });
+    this.library = new ClipLibrary({ host: o.host, index: o.index, runsOf: (t) => this.runs.byCheck(checkId({ kind: "script", target: t })), connected: () => this.connected(), now: () => this.now() });
+    this.set = new SetService({
+      goals: this.goals,
+      library: this.library,
+      host: o.host,
+      statuses: async () => new Map(this.goalStates(await this.catalog()).map((s) => [s.goal.id, s.status])),
+      lastRun: (kind, target) => {
+        const r = kind === "script" ? this.runs.byCheck(checkId({ kind: "script", target }))[0] : undefined;
+        return r ? { runId: r.runId, outcome: r.outcome, at: r.startedAt } : null;
+      },
+      deleteBlocked: (id) => this.deleteBlocked(id),
+    });
+    this.arrangements = new ArrangementRunner(o.host, { now: iso });
+    // Goals become tracks once, each playtest reserving its newest run's length (#2113); tracks an older migration over-reserved are laid out again (#2127).
+    this.goals.migrateArrangements((t) => scriptReserveMs(this.runs.byCheck(checkId({ kind: "script", target: t }))));
     this.watch = o.watch ?? new ProjectWatch(o.host.projectDir, o.host.log);
     this.lease = new EditorLease(undefined, (lease) => this.leaseChanged(lease));
     this.queue = new PlanQueue({
@@ -211,9 +242,9 @@ export class Hub {
         connected: () => this.connected(),
         occupied: (plan) => this.occupancy(!plan.options.attended)[0]?.text ?? null,
         start: (item, plan) => (plan.work === "fix" ? this.startFix(item, plan) : this.startItem(item, plan)),
-        run: (runId) => o.broker.get(runId),
+        run: (runId) => this.arrangements.get(runId) ?? o.broker.get(runId),
         stop: (runId, reason) => this.stopRun(runId, reason),
-        refresh: async (runId) => void (await o.broker.status(runId)),
+        refresh: async (runId) => void (this.arrangements.owns(runId) ? await this.arrangements.refresh(runId) : await o.broker.status(runId)),
         stopFix: async (item) => this.stopFix(item),
         endPie: () => this.endPie(),
       },
@@ -229,6 +260,7 @@ export class Hub {
     // Every run the broker holds now, so history starts with what a client shows.
     for (const run of o.broker.all()) this.runs.record(run);
     this.unsubscribe.push(o.broker.onSaved((run) => this.saw(run)));
+    this.unsubscribe.push(this.arrangements.onSaved((run) => this.saw(run)));
     this.unsubscribe.push(o.host.events.subscribe((e) => {
       // With the experiment off the hub asks the editor for nothing.
       if (!this.enabled()) return;
@@ -268,6 +300,7 @@ export class Hub {
   dispose(): void {
     for (const u of this.unsubscribe) u();
     this.unsubscribe.length = 0;
+    this.arrangements.dispose();
     if (this.timer) clearInterval(this.timer);
     if (this.publishTimer) clearTimeout(this.publishTimer);
     this.timer = null;
@@ -458,7 +491,7 @@ export class Hub {
         try {
           this.goals.addChecks(goalId, [{ kind: "script", target: qaScriptKey(run.script) }]);
         } catch (e) {
-          this.note(`the playtest written for ${goalId} could not be added to it: ${e instanceof Error ? e.message : String(e)}`);
+          this.note(`the clip written for ${goalId} could not be added to it: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     }
@@ -518,10 +551,11 @@ export class Hub {
     const job = (async () => {
       const [workspace, read] = await Promise.all([
         this.workspace(true),
-        this.o.host.callAction("pie", "script_read", { path: qaScriptKey(run.script) }).catch(() => null),
+        // A track, scene, slot or arrangement run has no one script to read.
+        this.arrangements.owns(run.runId) ? Promise.resolve(null) : this.o.host.callAction("pie", "script_read", { path: qaScriptKey(run.script) }).catch(() => null),
       ]);
       // The run as it is now: the call that started it may have landed after its first events, with the PIE setup.
-      const provenance = provenanceAtStart({ workspace, scriptHash: scriptHashOf(read ? answerOf(read) : null), engine: this.o.engine?.() ?? null, run: this.o.broker.get(run.runId) ?? run });
+      const provenance = provenanceAtStart({ workspace, scriptHash: run.arrangement?.version ?? scriptHashOf(read ? answerOf(read) : null), engine: this.o.engine?.() ?? null, run: this.o.broker.get(run.runId) ?? run });
       this.runs.setProvenance(run.runId, provenance);
     })()
       .catch((e: unknown) => this.o.host.log.warn("hub: what a run tested could not be read", e))
@@ -613,7 +647,7 @@ export class Hub {
    * aliases say it moved, when that is listed. Otherwise its own path, missing.
    */
   private resolve(ref: CheckRef, listed: Map<string, ListedScript> | null): CheckRef {
-    if (!listed || listed.has(ref.target)) return ref;
+    if (!listed || listed.has(ref.target) || ref.kind !== "script") return ref;
     const aliases = this.runs.aliases();
     let id = checkId(ref);
     for (let hop = 0; hop < REDIRECT_HOPS; hop++) {
@@ -650,7 +684,7 @@ export class Hub {
 
   /** The script is not on this checkout: only said while the editor is connected and has listed its scripts. */
   private missing(ref: CheckRef, cat: Catalog): boolean {
-    return cat.connected && cat.listed !== null && !cat.listed.has(ref.target);
+    return ref.kind === "script" && cat.connected && cat.listed !== null && !cat.listed.has(ref.target);
   }
 
   /** A check's state from the ref a goal (or the catalog) names: health follows the script to where it is now, under the project's one rule. */
@@ -680,7 +714,50 @@ export class Hub {
 
   /** Every goal's state, rolled up through the goals each requires (shared rollUpGoals), with the store's sign-offs. */
   private goalStates(cat: Catalog): GoalState[] {
-    return rollUpGoals(this.goals.list(), (goal) => goal.checks.map((ref) => this.stateOf(ref, cat)), cat.current, this.goals.signOffs());
+    const list = this.goals.list();
+    // A track with track or arrangement runs, or a scene with scene runs, is judged by them (#2113): the
+    // roll-up sees it as one check whose runs are those. Before its first such run it rolls up as before.
+    const views = list.map((g): Goal => {
+      const ref: CheckRef = { kind: g.kind === "milestone" ? "scene" : "track", target: g.id };
+      if (this.setRuns(g).length === 0) return g;
+      return { ...g, checks: [ref], ...(g.kind === "milestone" ? { requires: requiresOf(g).filter((r) => this.goals.get(r.goal)?.kind === "milestone") } : {}) };
+    });
+    const states = rollUpGoals(views, (goal) => goal.checks.map((ref) => (ref.kind === "script" ? this.stateOf(ref, cat) : this.setStateOf(goal, ref, cat))), cat.current, this.goals.signOffs());
+    const byId = new Map(states.map((s) => [s.goal.id, s]));
+    const parents = goalParents(list);
+    return states.map((s, n) => {
+      const g = list[n];
+      if (views[n] === g) return s;
+      const ps = parents.get(g.id) ?? [];
+      return {
+        ...s,
+        goal: g,
+        parents: ps,
+        requires: requiresOf(g).map((r) => ({ goal: r.goal, required: r.required !== false, status: byId.get(r.goal) && !byId.get(r.goal)!.goal.archived ? byId.get(r.goal)!.status : null })),
+      };
+    });
+  }
+
+  /** The runs that judge a track or a scene: its own, and for a track every arrangement run it played in. */
+  private setRuns(g: Goal): RunRecord[] {
+    if (g.kind === "milestone") return this.runs.byCheck(checkId({ kind: "scene", target: g.id }));
+    const own = this.runs.byCheck(checkId({ kind: "track", target: g.id }));
+    const all = this.runs.byCheck(checkId({ kind: "arrangement", target: arrangementRunTarget(this.goals.arrangementOf(g)) })).filter((r) => r.arrangement?.instances.some((i) => i.goalId === g.id));
+    if (all.length === 0) return own;
+    // An arrangement run speaks for the track by its own instances in it.
+    const mine = all.map((r): RunRecord => {
+      const inst = r.arrangement!.instances.filter((i) => i.goalId === g.id);
+      const failed = inst.some((i) => i.status === "failed");
+      const open = inst.some((i) => i.status !== "passed" && i.status !== "skipped");
+      return { ...r, outcome: r.outcome === "passed" || r.outcome === "failed" ? (failed ? "failed" : open ? r.outcome : "passed") : r.outcome };
+    });
+    return [...own, ...mine].sort((a, b) => (a.startedAt < b.startedAt ? 1 : -1));
+  }
+
+  private setStateOf(goal: Goal, ref: CheckRef, cat: Catalog): { state: CheckState; runs: RunRecord[] } {
+    const runs = this.setRuns(goal);
+    const state = checkStateOf({ check: ref, runs, missing: false, rule: this.goals.rules(), current: cat.current, now: this.now(), goalIds: [goal.id], name: goal.title, map: null, steps: runs[0]?.summary?.total ?? null });
+    return { state, runs };
   }
 
   async overview(): Promise<HubOverview> {
@@ -703,7 +780,7 @@ export class Hub {
   }
 
   async goal(id: string): Promise<GoalState> {
-    if (!this.goals.get(id)) throw notFound(`no goal ${id}`);
+    if (!this.goals.get(id)) throw notFound(`no track ${id}`);
     const cat = await this.catalog();
     return this.goalStates(cat).find((g) => g.goal.id === id)!;
   }
@@ -742,17 +819,26 @@ export class Hub {
     return { state, runs: page.runs, more: page.more, script };
   }
 
-  runsPage(q: { check?: unknown; limit?: unknown; before?: unknown }): { runs: RunRecord[]; more: boolean } {
+  runsPage(q: { check?: unknown; limit?: unknown; before?: unknown; arrangement?: unknown }): { runs: RunRecord[]; more: boolean } {
     let check: string | null = null;
     if (q.check !== undefined && q.check !== "") {
       const ref = typeof q.check === "string" ? checkOfId(q.check) : null;
       if (!ref) throw bad("check is a check id, <kind>:<target>");
       check = checkId(ref);
     }
-    return this.runs.page({ check, limit: limitOf(q.limit, 50), before: typeof q.before === "string" ? q.before : null });
+    // One arrangement's history: its track, scene, slot and arrangement runs, and the clip runs its plans started.
+    const aid = q.arrangement !== undefined && q.arrangement !== "" ? this.goals.resolveArrangement(q.arrangement) : null;
+    return this.runs.page({ check, limit: limitOf(q.limit, 50), before: typeof q.before === "string" ? q.before : null, ...(aid ? { filter: (r: RunRecord) => this.arrangementOfRun(r) === aid } : {}) });
   }
 
   run(runId: string): RunDetail {
+    const whole = this.arrangements.get(runId);
+    const rec = this.runs.get(runId);
+    if (whole || rec?.arrangement) {
+      const record = rec ?? this.runs.record(whole!)!;
+      const steps: RunStepSpan[] = (whole?.steps ?? []).map((s) => ({ index: s.index, instruction: s.instruction, status: s.status, judge: s.judge, startMs: null, endMs: null }));
+      return { record, run: whole ?? null, steps, arrangement: this.arrangements.detail(runId) ?? record.arrangement, resultsUrl: null };
+    }
     const live = this.o.broker.get(runId);
     const run = live && !qaIsDraft(live) ? live : readResults(this.o.host.projectDir, runId);
     const record = this.runs.get(runId) ?? (run ? this.runs.record(run) : null);
@@ -819,12 +905,12 @@ export class Hub {
    */
   async signOff(id: string, body: unknown, via?: string): Promise<SignOff> {
     const goal = this.goals.get(id);
-    if (!goal) throw notFound(`no goal ${id}`);
+    if (!goal) throw notFound(`no track ${id}`);
     if (body !== undefined && body !== null && !isObject(body)) throw bad("body must be { note? }");
     const note = isObject(body) ? body.note : undefined;
     if (note !== undefined && typeof note !== "string") throw bad("note must be a string");
     const by = (await this.o.signer?.()) ?? null;
-    if (!by) throw conflict("Sign in to your ue-mcp account to sign off a goal: a sign-off records who gave it.");
+    if (!by) throw conflict("Sign in to your ue-mcp account to sign off a track: a sign-off records who gave it.");
     const current = await this.workspace(true);
     const need = Math.max(1, goal.acceptance.stableRuns);
     const cat = await this.catalog();
@@ -846,7 +932,7 @@ export class Hub {
   }
 
   clearSignOff(id: string): void {
-    if (!this.goals.get(id)) throw notFound(`no goal ${id}`);
+    if (!this.goals.get(id)) throw notFound(`no track ${id}`);
     this.goals.clearSignOff(id);
   }
 
@@ -858,16 +944,22 @@ export class Hub {
    * that plan was started from the goal.
    */
   deleteGoal(id: string): void {
-    const goal = this.goals.get(id);
-    if (!goal) throw notFound(`no goal ${id}`);
-    const q = this.queue.state();
-    const plans = [q.current, ...q.queued].filter((p): p is PlanRun => !!p && "goalId" in p.scope && p.scope.goalId === id);
-    if (plans.length) {
-      const names = plans.map((p) => `"${p.title}"`).join(", ");
-      // A person reads plans as runs: Studio's queue lists them under Runs.
-      throw conflict(`"${goal.title}" can't be deleted while ${plans.length === 1 ? "a run made for it is" : "runs made for it are"} queued or running: ${names}. Cancel ${plans.length === 1 ? "that run" : "those runs"} or let ${plans.length === 1 ? "it" : "them"} finish, then try again.`);
-    }
+    if (!this.goals.get(id)) throw notFound(`no track ${id}`);
+    const why = this.deleteBlocked(id);
+    if (why) throw conflict(why);
     this.goals.delete(id);
+  }
+
+  /** Why a goal cannot be deleted now: a plan made for it is queued or running. Null when it can. */
+  private deleteBlocked(id: string): string | null {
+    const goal = this.goals.get(id);
+    if (!goal) return null;
+    const q = this.queue.state();
+    const plans = [q.current, ...q.queued].filter((p): p is PlanRun => !!p && (("goalId" in p.scope && p.scope.goalId === id) || (p.scope.kind === "slot" && (p.scope.sceneId === id || p.scope.trackId === id))));
+    if (!plans.length) return null;
+    const names = plans.map((p) => `"${p.title}"`).join(", ");
+    // A person reads plans as runs: Studio's queue lists them under Runs.
+    return `"${goal.title}" can't be deleted while ${plans.length === 1 ? "a run made for it is" : "runs made for it are"} queued or running: ${names}. Cancel ${plans.length === 1 ? "that run" : "those runs"} or let ${plans.length === 1 ? "it" : "them"} finish, then try again.`;
   }
 
   /**
@@ -877,23 +969,36 @@ export class Hub {
    */
   writePlaytests(id: string, body: unknown): { sessionId: string } {
     const goal = this.goals.get(id);
-    if (!goal) throw notFound(`no goal ${id}`);
+    if (!goal) throw notFound(`no track ${id}`);
     if (body !== undefined && body !== null && !isObject(body)) throw bad("body must be { text? }");
     const asked = isObject(body) ? body.text : undefined;
     if (asked !== undefined && typeof asked !== "string") throw bad("text must be a string");
     const write = this.o.writePlaytests;
-    if (!write) throw conflict("no client is connected that can write playtests: it needs a playtest flow of its own");
+    if (!write) throw conflict("no client is connected that can write clips: it needs a playtest flow of its own");
     const text = (asked as string | undefined)?.trim() || playtestBrief(goal, this.goals.metas());
-    const started = write({ title: `Playtests for ${goal.title}`.slice(0, 80), text });
+    const started = write({ title: `Clips for ${goal.title}`.slice(0, 80), text });
     this.linking.set(started.sessionId, goal.id);
-    void started.done.catch((e: unknown) => this.note(`writing playtests for ${goal.id} failed: ${e instanceof Error ? e.message : String(e)}`));
+    void started.done.catch((e: unknown) => this.note(`writing clips for ${goal.id} failed: ${e instanceof Error ? e.message : String(e)}`));
     return { sessionId: started.sessionId };
   }
 
   // ── Plans ─────────────────────────────────────────────────────────
 
-  queueView(): QueueState {
-    return this.queue.state();
+  /**
+   * The queue. With `arrangement`, what waits, what finished and the
+   * schedules are that arrangement's, plans of clips every arrangement shares
+   * included; the plan on the editor shows whichever arrangement it is from,
+   * since it holds the editor for all of them.
+   */
+  queueView(q: { arrangement?: unknown } = {}): QueueState {
+    const state = this.queue.state();
+    if (q.arrangement === undefined || q.arrangement === "") return state;
+    const aid = this.goals.resolveArrangement(q.arrangement);
+    const mine = (p: { arrangementId?: string; scope: PlanScope }) => {
+      const of = p.arrangementId ?? this.arrangementOfScope(p.scope);
+      return of === undefined || of === aid;
+    };
+    return { ...state, queued: state.queued.filter(mine), recent: state.recent.filter(mine), schedules: state.schedules.filter(mine) };
   }
 
   /** The checks a scope stands for, in order, each once. */
@@ -901,7 +1006,7 @@ export class Hub {
     const cat = await this.catalog();
     // A goal stands for its required goals' checks, at any depth, then its own.
     const goalChecks = (goalId: string): CheckRef[] => {
-      if (!this.goals.get(goalId)) throw notFound(`no goal ${goalId}`);
+      if (!this.goals.get(goalId)) throw notFound(`no track ${goalId}`);
       return goalChecksDeep(this.goals.list(), goalId);
     };
     let refs: CheckRef[];
@@ -911,6 +1016,12 @@ export class Hub {
         break;
       case "checks":
         refs = scope.checks;
+        break;
+      case "track":
+      case "scene":
+      case "slot":
+      case "arrangement":
+        refs = [];
         break;
       case "all":
         refs = [...cat.checks.values()].map((c) => c.ref).filter((r) => !this.missing(r, cat));
@@ -936,23 +1047,36 @@ export class Hub {
 
   /** A playtest's name as people read it: its own title, the script's name, or the asset's. */
   private nameOf(ref: CheckRef, cat: Catalog): string {
+    if (ref.kind === "arrangement") return this.arrangementTitle(arrangementOfRunTarget(ref.target));
+    if (ref.kind === "slot") {
+      const [s, t] = ref.target.split("/");
+      return `${this.goals.get(s)?.title ?? s}: ${this.goals.get(t)?.title ?? t}`;
+    }
+    if (ref.kind !== "script") return this.goals.get(ref.target)?.title ?? ref.target;
     const id = checkId(ref);
     return cat.metas.get(id)?.title ?? cat.checks.get(id)?.name ?? leafName(ref.target);
   }
 
   private titleOf(scope: PlanScope, refs: CheckRef[], cat: Catalog): string {
     const goal = "goalId" in scope && scope.goalId ? this.goals.get(scope.goalId)?.title : undefined;
+    const from = fromOf(scope) ? ` from ${(fromOf(scope) / 60).toFixed(2).replace(/\.?0+$/, "")} s` : "";
     switch (scope.kind) {
       case "goal":
-        return `Run ${goal ?? scope.goalId}`;
+      case "track":
+      case "scene":
+        return `Run ${goal ?? scope.goalId}${from}`;
+      case "slot":
+        return `Run ${refs[0] ? this.nameOf(refs[0], cat) : "a slot"}`;
+      case "arrangement":
+        return this.goals.arrangements().length > 1 ? `Run ${this.arrangementTitle(this.goals.resolveArrangement(scope.arrangementId))}${from}` : `Run the arrangement${from}`;
       case "failing":
         return goal ? `Run what is failing in ${goal}` : "Run what is failing";
       case "stale":
         return goal ? `Run what is stale in ${goal}` : "Run what is stale";
       case "all":
-        return "Run all playtests";
+        return "Run all clips";
       case "checks":
-        return refs.length === 1 ? `Run ${this.nameOf(refs[0], cat)}` : `Run ${refs.length} playtests`;
+        return refs.length === 1 ? `Run ${this.nameOf(refs[0], cat)}` : `Run ${refs.length} clips`;
     }
   }
 
@@ -973,10 +1097,19 @@ export class Hub {
     if (trigger === "agent" && (this.o.playtestRuns?.() ?? "automatic") === "manual") throw conflict("Playtest runs are set to Manual: an agent cannot start a plan");
     const scope = scopeOf(body.scope);
     const options = planOptionsOf(body.options, planOptionsFor(trigger));
-    const refs = await this.expand(scope);
-    if (refs.length === 0) throw conflict("nothing to run: the plan's scope has no playtests");
+    // A track, scene, slot or the arrangement is one item: one run in one PIE session (#2113).
+    const whole = setItemOf(scope, this.goals);
+    if (whole) {
+      const plan = await this.set.plan(whole.kind, whole.target, fromOf(scope));
+      // A clip this daemon could not read now (the editor away) is the run's to settle.
+      const stop = plan.composition.findings.find((f) => f.blocks && f.field !== "target");
+      if (stop) throw conflict(`${plan.title} cannot run: ${stop.message}`);
+    }
+    const refs = whole ? [{ kind: whole.kind, target: whole.target }] : await this.expand(scope);
+    if (refs.length === 0) throw conflict("nothing to run: the plan's scope has no clips");
     const cat = await this.catalog();
     const items: PlanItem[] = refs.map((ref) => ({ check: ref, name: this.nameOf(ref, cat), state: "queued" as const }));
+    const arrangementId = this.arrangementOfScope(scope);
     const plan: PlanRun = {
       id: newId("plan"),
       title: typeof body.title === "string" ? body.title.trim().slice(0, 200) : this.titleOf(scope, refs, cat),
@@ -986,10 +1119,35 @@ export class Hub {
       items,
       trigger,
       ...(scheduleId ? { scheduleId } : {}),
+      ...(arrangementId ? { arrangementId } : {}),
       createdAt: new Date(this.now()).toISOString(),
     };
     const placement = this.queue.add(plan, { person: trigger === "person", next: body.next === true });
     return { plan, placement };
+  }
+
+  /**
+   * POST /hub/run: a track, scene, slot or the arrangement as one run. When
+   * it starts at once, the answer waits for the start and carries the run's
+   * id; queued or waiting, `runId` is null and the queue says when it starts.
+   */
+  async runSet(body: unknown, trigger: PlanTrigger = "person"): Promise<{ plan: PlanRun; placement: PlanPlacement; runId: string | null }> {
+    if (!isObject(body)) throw bad("body must be { scope, next? }");
+    const scope = scopeOf(body.scope);
+    if (!setItemOf(scope, this.goals) || scope.kind === "goal") throw bad("scope must be { kind: track | scene, goalId } | { kind: slot, sceneId, trackId } | { kind: arrangement }");
+    const queued = await this.queuePlan({ scope, ...(body.next !== undefined ? { next: body.next } : {}), ...(body.options !== undefined ? { options: body.options } : {}) }, trigger);
+    const runId = queued.placement.state === "started" ? await this.queue.startedRun(queued.plan.id) : null;
+    return { ...queued, runId };
+  }
+
+  /** POST /hub/runs/:id/verdict: a manual check's verdict in a set run. */
+  async runVerdict(runId: string, body: unknown): Promise<{ ok: true }> {
+    if (!isObject(body) || typeof body.check !== "string" || !["pass", "fail", "skip"].includes(String(body.verdict))) throw bad("body must be { check, verdict: pass | fail | skip, note? }");
+    if (body.note !== undefined && typeof body.note !== "string") throw bad("note must be text");
+    if (!this.arrangements.owns(runId)) throw notFound(`no track, scene or arrangement run ${runId} is going`);
+    const r = await this.arrangements.verdict(runId, body.check, String(body.verdict), body.note as string | undefined);
+    if ("error" in r) throw conflict(r.error);
+    return r;
   }
 
   /** A person's Run on one playtest: a plan of that one check. */
@@ -1021,8 +1179,8 @@ export class Hub {
 
   createSchedule(body: unknown): Schedule {
     const d = scheduleDraftOf(body);
-    if (d.scope.kind === "goal" && !this.goals.get(d.scope.goalId)) throw bad(`no goal ${d.scope.goalId}`);
-    const s = withNext({ id: newId("schedule"), ...d, lastRunAt: null, lastSkipped: null, waiting: null, nextRunAt: null }, new Date(this.now()));
+    if (d.scope.kind === "goal" && !this.goals.get(d.scope.goalId)) throw bad(`no track ${d.scope.goalId}`);
+    const s = withNext(this.pinned({ id: newId("schedule"), ...d, lastRunAt: null, lastSkipped: null, waiting: null, nextRunAt: null }), new Date(this.now()));
     this.queue.putSchedule(s);
     return s;
   }
@@ -1030,9 +1188,99 @@ export class Hub {
   updateSchedule(id: string, body: unknown): Schedule {
     const had = this.queue.schedules().find((s) => s.id === id);
     if (!had) throw notFound(`no schedule ${id}`);
-    const s = withNext(scheduleUpdated(had, body), new Date(this.now()));
+    const s = withNext(this.pinned(scheduleUpdated(had, body)), new Date(this.now()));
     this.queue.putSchedule(s);
     return s;
+  }
+
+  /** A schedule held to the arrangement it was made in: an arrangement scope names it, and the schedule says which it belongs to. */
+  private pinned(s: Schedule): Schedule {
+    const scope: PlanScope = s.scope.kind === "arrangement" ? { ...s.scope, arrangementId: this.goals.resolveArrangement(s.scope.arrangementId) } : s.scope;
+    const { arrangementId: _had, ...rest } = s;
+    const arrangementId = this.arrangementOfScope(scope);
+    return { ...rest, scope, ...(arrangementId ? { arrangementId } : {}) };
+  }
+
+  // ── Arrangements ──────────────────────────────────────────────────
+
+  private arrangementTitle(id: string): string {
+    return this.goals.arrangements().find((a) => a.id === id)?.title ?? id;
+  }
+
+  /** The arrangement a scope belongs to: its track's, scene's or arrangement's; undefined for a scope of clips, which every arrangement shares. */
+  arrangementOfScope(scope: PlanScope): string | undefined {
+    switch (scope.kind) {
+      case "arrangement":
+        return this.goals.resolveArrangement(scope.arrangementId);
+      case "goal":
+      case "track":
+      case "scene":
+        return this.goals.arrangementOfGoal(scope.goalId) ?? undefined;
+      case "failing":
+      case "stale":
+        return scope.goalId ? this.goals.arrangementOfGoal(scope.goalId) ?? undefined : undefined;
+      case "slot":
+        return this.goals.arrangementOfGoal(scope.sceneId) ?? undefined;
+      default:
+        return undefined;
+    }
+  }
+
+  /** The arrangement a run belongs to, from what it ran; undefined for a clip's own run. */
+  private arrangementOfRun(r: RunRecord): string | undefined {
+    switch (r.kind) {
+      case "arrangement":
+        return arrangementOfRunTarget(r.target);
+      case "track":
+      case "scene":
+        return this.goals.arrangementOfGoal(r.target) ?? undefined;
+      case "slot":
+        return this.goals.arrangementOfGoal(r.target.split("/")[0]) ?? undefined;
+      default:
+        return r.planRunId ? this.queue.state().recent.find((p) => p.id === r.planRunId)?.arrangementId : undefined;
+    }
+  }
+
+  /** GET /hub/arrangements: each arrangement with what it holds, its status and its newest run. */
+  async arrangementsView(): Promise<ArrangementsView> {
+    const list = this.goals.arrangements();
+    const known = new Set(list.map((a) => a.id));
+    const states = this.goalStates(await this.catalog()).filter((s) => !s.goal.archived);
+    return {
+      arrangements: list.map((a) => {
+        const mine = states.filter((s) => this.goals.arrangementOf(s.goal, known) === a.id);
+        const last = this.runs.byCheck(checkId({ kind: "arrangement", target: arrangementRunTarget(a.id) }))[0];
+        return {
+          ...a,
+          tracks: mine.filter((s) => s.goal.kind === "goal").length,
+          scenes: mine.filter((s) => s.goal.kind === "milestone").length,
+          status: rollUpStatuses(mine.map((s) => s.status)),
+          lastRun: last ? { runId: last.runId, outcome: last.outcome, at: last.startedAt } : null,
+        };
+      }),
+      default: list[0].id,
+    };
+  }
+
+  createArrangement(body: unknown): ArrangementInfo {
+    return this.goals.createArrangement(body);
+  }
+
+  updateArrangement(id: string, body: unknown): ArrangementInfo {
+    return this.goals.updateArrangement(id, body);
+  }
+
+  duplicateArrangement(id: string, body: unknown): ArrangementInfo {
+    return this.goals.duplicateArrangement(id, body);
+  }
+
+  /** Delete an arrangement with its tracks and scenes, refused while a run made in it is queued or running. Clips stay. */
+  deleteArrangement(id: string): void {
+    const a = this.goals.arrangementInfo(id);
+    const q = this.queue.state();
+    const plans = [q.current, ...q.queued].filter((p): p is PlanRun => !!p && (p.arrangementId ?? this.arrangementOfScope(p.scope)) === id);
+    if (plans.length) throw conflict(`"${a.title}" can't be deleted while ${plans.length === 1 ? "a run made in it is" : "runs made in it are"} queued or running: ${plans.map((p) => `"${p.title}"`).join(", ")}. Cancel ${plans.length === 1 ? "that run" : "those runs"} or let ${plans.length === 1 ? "it" : "them"} finish, then try again.`);
+    this.goals.deleteArrangement(id);
   }
 
   deleteSchedule(id: string): void {
@@ -1093,10 +1341,30 @@ export class Hub {
   }
 
   /** Start one plan item on the editor: its script's card run, or a replay of its last recording. */
+  /** Start a track, scene, slot or arrangement item: compose it from the set as it is now and play it. */
+  private async startSetItem(item: PlanItem, plan: PlanRun): Promise<ItemStart> {
+    const kind = item.check.kind as "track" | "scene" | "slot" | "arrangement";
+    let p;
+    try {
+      p = await this.set.plan(kind, item.check.target, fromOf(plan.scope));
+    } catch (e) {
+      return { skipped: e instanceof Error ? e.message : String(e) };
+    }
+    const stop = p.composition.findings.find((f) => f.blocks);
+    if (stop) return { error: stop.message };
+    if (!plan.options.attended && p.composition.manual) return { skipped: NEEDS_PERSON };
+    const r = await this.arrangements.start({ kind, goalId: item.check.target, title: p.title, composition: p.composition, tracks: p.tracks, ...(p.from ? { from: p.from } : {}), ...(p.level ? { level: p.level } : {}) });
+    if ("error" in r) return { error: r.error };
+    this.runs.tag(r.run.runId, { source: "plan", planRunId: plan.id });
+    this.saw(r.run);
+    return { runId: r.run.runId, pieStarted: r.run.pieStarted === true };
+  }
+
   private async startItem(item: PlanItem, plan: PlanRun): Promise<ItemStart> {
+    if (item.check.kind !== "script") return this.startSetItem(item, plan);
     const script = item.check.target;
     const listed = this.connected() ? await this.o.index.listScripts().catch(() => null) : null;
-    if (listed && !listed.some((s) => s.path === script)) return { skipped: "the playtest is not on this checkout" };
+    if (listed && !listed.some((s) => s.path === script)) return { skipped: "the clip is not on this checkout" };
     // A manual step needs someone watching it play. A replay is no way around that: it would copy an old run's verdict.
     if (!plan.options.attended) {
       const read = await this.o.broker.readScriptAt(script);
@@ -1122,7 +1390,7 @@ export class Hub {
 
   /** Stop a run the hub started through the broker, so a verdict hold is released with it (and PIE, when the run started it). */
   private async stopRun(runId: string, reason: string): Promise<void> {
-    const r = await this.o.broker.stopRun(runId, reason);
+    const r = this.arrangements.owns(runId) ? await this.arrangements.stop(runId, reason) : await this.o.broker.stopRun(runId, reason);
     if ("error" in r && !/already|only a run that is going/i.test(r.error)) throw new Error(r.error);
   }
 
@@ -1140,10 +1408,10 @@ export class Hub {
     if (body !== undefined && body !== null && !isObject(body)) throw bad("body must be { goalId?, checkId? }");
     const goalId = isObject(body) ? body.goalId : undefined;
     const one = isObject(body) ? body.checkId : undefined;
-    if (goalId !== undefined && typeof goalId !== "string") throw bad("goalId must be a goal's id");
-    if (one !== undefined && (typeof one !== "string" || !checkOfId(one))) throw bad("checkId must be a playtest's id, script:<asset path>");
+    if (goalId !== undefined && typeof goalId !== "string") throw bad("goalId must be a track's id");
+    if (one !== undefined && (typeof one !== "string" || !checkOfId(one))) throw bad("checkId must be a clip's id, script:<asset path>");
     if (goalId !== undefined && one !== undefined) throw bad("give goalId or checkId, not both");
-    if (!this.o.fixer) throw conflict("no client is connected that can fix playtests: a fix loop needs an agent of its own");
+    if (!this.o.fixer) throw conflict("no client is connected that can fix clips: a fix loop needs an agent of its own");
     const refs = typeof one === "string" ? [checkOfId(one)!] : await this.expand(goalId ? { kind: "failing", goalId } : { kind: "failing" });
     const q = this.queue.state();
     const queued = new Set([q.current, ...q.queued].filter((p): p is PlanRun => p?.work === "fix").flatMap((p) => p.items.filter((i) => i.state === "queued" || i.state === "running").map((i) => i.check.target)));
@@ -1174,7 +1442,7 @@ export class Hub {
    * The item follows the loop until it passes, stops for the person, or ends.
    */
   private async startFix(item: PlanItem, plan: PlanRun): Promise<ItemStart> {
-    if (!this.o.fixer) return { error: "no client is connected that can fix playtests" };
+    if (!this.o.fixer) return { error: "no client is connected that can fix clips" };
     return this.o.fixer.start(item, plan);
   }
 
@@ -1195,8 +1463,8 @@ function limitOf(v: unknown, fallback: number): number {
 export function playtestBrief(goal: Goal, metas: ReadonlyMap<string, CheckMeta> = new Map()): string {
   const have = goal.checks.map((c) => metas.get(checkId(c))?.title ?? leafName(c.target));
   return [
-    `Write a playtest for the goal "${goal.title}".`,
-    goal.description ? `What the goal means: ${goal.description}` : "",
-    have.length ? `It already has these playtests: ${have.join(", ")}. Check something they do not.` : "",
+    `Write a clip (a PIE test script) for the track "${goal.title}".`,
+    goal.description ? `What the track means: ${goal.description}` : "",
+    have.length ? `It already has these clips: ${have.join(", ")}. Check something they do not.` : "",
   ].filter(Boolean).join("\n\n");
 }

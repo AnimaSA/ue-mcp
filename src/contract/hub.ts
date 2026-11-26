@@ -22,6 +22,10 @@
  * publishes `hub.changed` with a HubChanged body.
  */
 import { qaEnded, type QaRun, type QaStep, type QaStepStatus, type QaSummary } from "./hub-qa.js";
+import type { Arrangement, ArrangementFinding, InstanceLayout } from "./hub-arrangement.js";
+import type { ArrangementRun } from "./hub-compose.js";
+import type { SetColor, Slot } from "./hub-set.js";
+import type { Performer } from "./hub-performers.js";
 
 export const HUB_SCHEMA = 1 as const;
 
@@ -31,8 +35,13 @@ export const HUB_SCHEMA = 1 as const;
  * What a check is: a ue-mcp PIE test script, a playtest. The only kind the
  * schema has; a kind returns with its runner, as a schema version. Goals
  * imported with another kind keep those entries apart (Goal.unsupported).
+ *
+ * "track", "scene", "slot" and "arrangement" name a run of a track's
+ * timeline, a scene's row, one slot or every timeline (#2113): a plan item
+ * and a run record carry them, a goal's own checks never do. Their target is
+ * the goal's id, "<scene id>/<track id>" for a slot, "arrangement" for all.
  */
-export type CheckKind = "script";
+export type CheckKind = "script" | "track" | "scene" | "slot" | "arrangement";
 
 // ---------- Tracker links ----------
 
@@ -279,6 +288,88 @@ export interface Goal {
   /** Checks it was imported with that this ue-mcp cannot run. */
   unsupported?: UnsupportedCheck[];
   archived?: boolean;
+  /**
+   * A track's timeline (#2113): instances of clips placed on it. A goal that
+   * has none is laid out from its checks once, when the store loads. `checks`
+   * keeps the step-list playtests the instances use, for clients that read it.
+   */
+  arrangement?: Arrangement;
+  /** The track's column, or the scene's row, in the set. */
+  order?: number;
+  color?: SetColor;
+  /** A track: the player it drives, 0 (the editor's own) when absent, N for remote client N. */
+  player?: number;
+  /** A track that drives something other than a player (#2137): an actor. A player track keeps `player` alone. */
+  performer?: Performer;
+  /** A track: left out of every run. */
+  mute?: boolean;
+  /** A track: while any track is soloed, only soloed tracks play. */
+  solo?: boolean;
+  /** A scene: its clip slots, at most one per track. */
+  slots?: Slot[];
+  /**
+   * The arrangement a track or scene belongs to (ArrangementInfo). Absent:
+   * the project's first arrangement, "main", which every track made before
+   * a project could hold several arrangements belongs to.
+   */
+  arrangementId?: string;
+}
+
+// ---------- Arrangements ----------
+
+/** The arrangement every track and scene made before a project held several belongs to. */
+export const MAIN_ARRANGEMENT_ID = "main";
+export const MAIN_ARRANGEMENT_TITLE = "Main";
+
+/**
+ * One named arrangement of a project, like an Ableton Live Set: its own
+ * tracks and scenes, and the level its runs open. Clips stay one library
+ * across every arrangement; an instance refers to its clip.
+ */
+export interface ArrangementRecord {
+  title: string;
+  /** Its place in the project's list. */
+  order: number;
+  /** The map its runs open first, as a package path such as /Game/Maps/Arena. */
+  level?: string;
+}
+
+/** An arrangement as clients read it. */
+export interface ArrangementInfo {
+  id: string;
+  title: string;
+  order: number;
+  level: string | null;
+}
+
+/** One row of GET /hub/arrangements. */
+export interface ArrangementSummary extends ArrangementInfo {
+  tracks: number;
+  scenes: number;
+  /** Rolled up from its tracks and scenes. */
+  status: GoalStatus;
+  /** Its newest arrangement run. */
+  lastRun: { runId: string; outcome: RunOutcome; at: string } | null;
+}
+
+/** GET /hub/arrangements: every arrangement in order, and the one a request that names none gets. */
+export interface ArrangementsView {
+  arrangements: ArrangementSummary[];
+  default: string;
+}
+
+/** The check target of an arrangement's own run: "arrangement" for the first one, as before, its id for the rest. */
+export const arrangementRunTarget = (id: string): string => (id === MAIN_ARRANGEMENT_ID ? "arrangement" : id);
+/** The arrangement an arrangement run's target names. */
+export const arrangementOfRunTarget = (target: string): string => (target === "arrangement" ? MAIN_ARRANGEMENT_ID : target);
+
+/** One status for a list of them: running or failing first, met only when all are. */
+export function rollUpStatuses(list: readonly GoalStatus[]): GoalStatus {
+  if (list.length === 0) return "not_started";
+  for (const s of ["running", "failing", "at_risk", "ready_to_sign_off"] as const) if (list.includes(s)) return s;
+  if (list.every((s) => s === "met")) return "met";
+  if (list.every((s) => s === "not_started")) return "not_started";
+  return "in_progress";
 }
 
 /**
@@ -383,6 +474,8 @@ export interface RunRecord {
   tainted?: boolean;
   /** Tracker items this run refers to, such as the issue filed from it. Per machine, as the run is. */
   links?: TrackerLink[];
+  /** A track or scene run: each instance's result at its place on the timeline. */
+  arrangement?: ArrangementRun;
 }
 
 /** A run's trigger, for records kept before triggers were too. */
@@ -435,6 +528,8 @@ export interface RunDetail {
   /** Steps whose result differs from lastPass. */
   changedSteps?: number[];
   resultsUrl?: string | null;
+  /** A track or scene run: the live or recorded result of each instance, and the segments it played as. */
+  arrangement?: ArrangementRun;
 }
 
 // ---------- Health and status (computed) ----------
@@ -907,10 +1002,11 @@ export const leafName = (path: string): string => {
 /**
  * What the goal store keeps, one kind of record each: goals (milestones
  * included), what a check says about itself (id: the check id), sign-offs,
- * the project's health rule (id "health"), and the one-time import of an
- * older Studio's QA/Goals files (id "qa-goals").
+ * the project's health rule (id "health"), the one-time import of an
+ * older Studio's QA/Goals files (id "qa-goals"), and the project's named
+ * arrangements.
  */
-export type HubRecordType = "goal" | "check" | "signoff" | "rules" | "import";
+export type HubRecordType = "goal" | "check" | "signoff" | "rules" | "import" | "arrangement";
 
 /**
  * The import of a project's QA/Goals files, where an older Studio kept
@@ -933,6 +1029,7 @@ export interface HubRecordData {
   signoff: SignOff;
   rules: HealthRule;
   import: GoalImport;
+  arrangement: ArrangementRecord;
 }
 
 /**
@@ -993,6 +1090,12 @@ export interface HubImportReport {
 
 export type PlanScope =
   | { kind: "goal"; goalId: string }
+  /** `from`: play the timelines from this frame (at 60 per second) instead of their start, as from the Arrangement's playhead. */
+  | { kind: "track"; goalId: string; from?: number }
+  | { kind: "scene"; goalId: string; from?: number }
+  | { kind: "slot"; sceneId: string; trackId: string }
+  /** `arrangementId`: which arrangement plays; the project's first one when absent. */
+  | { kind: "arrangement"; from?: number; arrangementId?: string }
   | { kind: "checks"; checks: CheckRef[] }
   | { kind: "failing"; goalId?: string }
   | { kind: "stale"; goalId?: string }
@@ -1068,6 +1171,8 @@ export interface PlanRun {
   trigger: PlanTrigger;
   /** The schedule that queued it. */
   scheduleId?: string | null;
+  /** The arrangement its scope belongs to; absent for a scope of clips, which every arrangement shares. */
+  arrangementId?: string;
   createdAt: string;
   startedAt?: string | null;
   endedAt?: string | null;
@@ -1132,8 +1237,10 @@ export interface Schedule {
   /** Due now, and why it has not started yet. */
   waiting?: string | null;
   nextRunAt?: string | null;
+  /** The arrangement its scope belongs to, as PlanRun.arrangementId. */
+  arrangementId?: string;
 }
-export type ScheduleDraft = Omit<Schedule, "id" | "lastRunAt" | "lastSkipped" | "waiting" | "nextRunAt">;
+export type ScheduleDraft = Omit<Schedule, "id" | "lastRunAt" | "lastSkipped" | "waiting" | "nextRunAt" | "arrangementId">;
 
 /** POST /hub/fix: a fix plan for every failing check of a goal (or of the project), or for one check. */
 export interface FixRequest {
@@ -1328,7 +1435,54 @@ export const HUB_ROUTES = {
   release: "POST /hub/release -> QueueState (stops what the hub holds on the editor and pauses the queue)",
   fix: "POST /hub/fix FixRequest -> { queued: number, plan: PlanRun | null, placement?: PlanPlacement } (a fix plan: one chat session per check)",
   runCheck: "POST /hub/checks/:checkId/run { replay?, next? } -> { plan: PlanRun, placement: PlanPlacement }",
+  arrangement: "GET /hub/goals/:id/arrangement -> ArrangementView",
+  putArrangement: "PUT /hub/goals/:id/arrangement { arrangement } | { text } -> ArrangementView (400 { error, findings })",
+  editArrangement: "POST /hub/goals/:id/arrangement/edit { ops } -> ArrangementView & { changed } (400 { error, finding, findings })",
+  set: "GET /hub/set?arrangement= -> SetView",
+  editSet: "POST /hub/set/edit { ops, arrangement? } -> SetView & { changed } (400 { error, finding })",
+  clips: "GET /hub/clips?q=&kind= -> { clips: ClipEntry[] }",
+  performers: "GET /hub/performers?arrangement= -> PerformersView (what a track can drive, with the lanes each takes)",
+  runSet: "POST /hub/run { scope: track | scene | slot | arrangement, next? } -> { plan: PlanRun, placement: PlanPlacement, runId: string | null } (runId once a plan that started at once has its run)",
+  arrangements: "GET /hub/arrangements -> ArrangementsView",
+  createArrangement: "POST /hub/arrangements { title, level? } -> { arrangement: ArrangementInfo }",
+  updateArrangement: "PUT /hub/arrangements/:id { title?, level? } -> { arrangement: ArrangementInfo } (level null clears it)",
+  duplicateArrangement: "POST /hub/arrangements/:id/duplicate { title? } -> { arrangement: ArrangementInfo } (tracks, scenes and instances copied; clips shared)",
+  deleteArrangement: "DELETE /hub/arrangements/:id -> 204 (its tracks and scenes go; clips stay; 409 for the last one or while its runs are queued)",
+  runVerdict: "POST /hub/runs/:runId/verdict { check, verdict, note? } -> { ok: true } (a manual check in a track or scene run)",
 } as const;
+
+/** A track's arrangement as a client edits it (GET /hub/goals/:id/arrangement). */
+export interface ArrangementView {
+  arrangement: Arrangement;
+  /** The compact text form agents read and write. */
+  text: string;
+  layout: InstanceLayout[];
+  findings: ArrangementFinding[];
+}
+
+/** The set as both views draw it (GET /hub/set): tracks and scenes in order, with their status. */
+export interface SetView {
+  tracks: Array<{ id: string; title: string; order: number; color?: SetColor; player: number; performer: Performer; mute: boolean; solo: boolean; arrangement: Arrangement; layout: InstanceLayout[]; status: GoalStatus }>;
+  /** `tracks`: the tracks a scene plays, by id, in order. */
+  scenes: Array<{ id: string; title: string; order: number; color?: SetColor; tracks: string[]; slots: Array<Slot & { length: number | null }>; status: GoalStatus }>;
+  /** The compact text form agents read. */
+  text: string;
+  findings: ArrangementFinding[];
+  /** The arrangement these tracks and scenes belong to. */
+  arrangement?: ArrangementInfo;
+}
+
+/** One clip a browser lists (GET /hub/clips): a timeline clip or a step-list playtest. */
+export interface ClipEntry {
+  kind: "clip" | "script";
+  target: string;
+  name: string;
+  map: string | null;
+  /** Frames at `rate`: a timeline clip's length, or a step-list playtest's newest run at 60. Null when not known. */
+  length: number | null;
+  rate: number;
+  lastRun: { runId: string; outcome: string; at: string } | null;
+}
 
 // ---------- What else holds the editor ----------
 

@@ -143,6 +143,49 @@ bool FPIEClipStructureTest::RunTest(const FString& /*Parameters*/)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPIEClipPlayerLanesTest, "UE.MCP.PIE.Clip.PlayerLanes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPIEClipPlayerLanesTest::RunTest(const FString& /*Parameters*/)
+{
+	using namespace MCPPIEClipTests;
+	// A scene drives one Input Action for two players: a lane per action and player (#2113).
+	FClip Clip;
+	TArray<FClipIssue> Issues;
+	TestTrue(TEXT("lanes with a client parse"), ClipFromText(TEXT(
+		"clip rate=60\n"
+		"track /Game/Input/IA_Jump.IA_Jump bool\n"
+		"  note n1 0 10\n"
+		"track /Game/Input/IA_Jump.IA_Jump bool client=1\n"
+		"  note n2 0 10\n"), Clip, Issues));
+	TestEqual(TEXT("two lanes"), Clip.Tracks.Num(), 2);
+	TestEqual(TEXT("the second lane drives client 1"), Clip.Tracks.Num() == 2 ? Clip.Tracks[1].Client : -1, 1);
+	Issues.Reset();
+	ValidateClipStructure(Clip, Issues);
+	TestFalse(TEXT("one action on two players saves"), ClipIssuesBlockSave(Issues));
+	TestTrue(TEXT("the text form keeps the client"), ClipToText(Clip).Contains(TEXT("bool client=1")));
+
+	FClip RoundTrip;
+	TArray<FClipIssue> JsonIssues;
+	TestTrue(TEXT("the JSON form reads back"), ClipFromJson(ClipToJson(Clip), RoundTrip, JsonIssues));
+	TestEqual(TEXT("the JSON form keeps the client"), RoundTrip.Tracks.Num() == 2 ? RoundTrip.Tracks[1].Client : -1, 1);
+	TestFalse(TEXT("client 0 is left out of the JSON"), ClipToJson(Clip)->GetArrayField(TEXT("tracks"))[0]->AsObject()->HasField(TEXT("client")));
+
+	FClip Twice;
+	TArray<FClipIssue> TwiceIssues;
+	ClipFromText(TEXT(
+		"clip rate=60\n"
+		"track /Game/Input/IA_Jump.IA_Jump bool client=2\n"
+		"track /Game/Input/IA_Jump.IA_Jump bool client=2\n"), Twice, TwiceIssues);
+	TwiceIssues.Reset();
+	ValidateClipStructure(Twice, TwiceIssues);
+	TestTrue(TEXT("two lanes for one action and player are refused"), TwiceIssues.ContainsByPredicate([](const FClipIssue& I) { return I.bBlocksSave && I.Message.Contains(TEXT("client 2")); }));
+
+	FClip Bad;
+	TArray<FClipIssue> BadIssues;
+	TestFalse(TEXT("a negative client is refused"), ClipFromJson(ParseObject(TEXT("{\"tracks\":[{\"action\":\"/Game/Input/IA_Jump\",\"type\":\"bool\",\"client\":-1}]}")), Bad, BadIssues));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPIEClipEditTest, "UE.MCP.PIE.Clip.Edit", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FPIEClipEditTest::RunTest(const FString& /*Parameters*/)
@@ -322,6 +365,18 @@ bool FPIEClipChecksTest::RunTest(const FString& /*Parameters*/)
 	TestEqual(TEXT("region 2 failed"), Regions[1].Status, FString(TEXT("failed")));
 	TestEqual(TEXT("region 2 drift"), Regions[1].MaxPositionCm, 12.f);
 	TestEqual(TEXT("first frame over threshold"), Regions[1].FirstOverFrame, 320.0);
+
+	// A check on the boundary belongs to the region that starts there; the last region keeps its own end.
+	TestFalse(TEXT("a check at a region's end is not in it"), ClipCheckStartsInRegion(Clip, 0, 300.0));
+	TestTrue(TEXT("a check at a region's end is in the next"), ClipCheckStartsInRegion(Clip, 1, 300.0));
+	TestTrue(TEXT("the last region keeps its end"), ClipCheckStartsInRegion(Clip, 1, 600.0));
+	TestFalse(TEXT("an unknown region holds nothing"), ClipCheckStartsInRegion(Clip, 5, 10.0));
+
+	// A region whose checks were all skipped, outside the region a run played, did not pass.
+	TArray<FClipCheckRun> Skipped = Runs;
+	for (FClipCheckRun& C : Skipped) if (C.Def.Start < 300.0) C.Status = EClipCheckStatus::Skipped;
+	const TArray<FClipRegionResult> OneRegion = SummarizeClipRegions(Clip, Skipped, {}, 5.f, 25.f);
+	TestEqual(TEXT("a region of skipped checks is skipped"), OneRegion[0].Status, FString(TEXT("skipped")));
 	return true;
 }
 
