@@ -16,6 +16,7 @@ import { debug } from "../core/log.js";
 import type { SessionAccessMode } from "../flow/session-access.js";
 import { unwrapArgsEnvelope, validateCategoryParams } from "../surface/context/call-envelope.js";
 import { microFlowCall } from "../surface/context/micro-context.js";
+import { applyCallParamAliases, attachAliasReport, type AliasReport } from "../dispatch/param-aliases.js";
 import { callSubject, editorAttribution, resolveEditorTarget, takeEditorTarget } from "../dispatch/editor-gate.js";
 import { isDirectiveResponse } from "../core/directive.js";
 import { EDITOR_TARGET_PARAM, stripAction } from "../surface/routing-params.js";
@@ -232,14 +233,16 @@ export async function categoryCallOutcome(
 ): Promise<Served> {
   let taken: { target: unknown; params: Record<string, unknown> };
   let flowInput: Record<string, unknown> | null;
+  let aliases: AliasReport | undefined;
   try {
     taken = takeEditorTarget(tool, envelope ? unwrapArgsEnvelope(tool, callArgs) : callArgs);
+    ({ params: taken.params, report: aliases } = applyCallParamAliases(tool, taken.params));
     if (envelope) taken = { ...taken, params: validateCategoryParams(tool, taken.params) };
     flowInput = microFlowCall(tool, taken.params);
   } catch (e) {
     if (e instanceof SdkMcpError) throw e;
     const code = e instanceof McpError ? e.code : ErrorCode.INVALID_PARAMS;
-    return { outcome: failed(code, e instanceof Error ? e.message : String(e), false) };
+    return { outcome: attachAliasReport(failed(code, e instanceof Error ? e.message : String(e), false), aliases) };
   }
   // The micro gateway reaches flows as a category; the flow route runs them.
   if (flowInput) return flowCallOutcome(deps, { ...flowInput, ...(taken.target === undefined ? {} : { [EDITOR_TARGET_PARAM]: taken.target }) }, extra);
@@ -261,7 +264,7 @@ export async function categoryCallOutcome(
     asker: askerOf(deps, extra),
     target: { kind: "task", registryTask: `${tool.name}.${String(params.action)}`, registryParams: stripAction(params) },
   };
-  return { outcome: await runCall(deps, call), session: routed.session };
+  return { outcome: attachAliasReport(await runCall(deps, call), aliases), session: routed.session };
 }
 
 /**
