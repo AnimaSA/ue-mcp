@@ -518,7 +518,7 @@ export const handlerSpecs: HandlerSpecs = {
         "name": "filename",
         "type": "string",
         "required": true,
-        "description": "Image path to write; .png is appended without an image extension",
+        "description": "Image path to write: absolute, or relative to the project folder (Saved/Renders/shot.png). A bare file name with no folder lands in Saved/Screenshots. .png is appended without an image extension",
         "aliases": [
           "outputPath"
         ]
@@ -3089,6 +3089,63 @@ export const handlerSpecs: HandlerSpecs = {
             "description": "The text the field ends up holding"
           }
         ]
+      },
+      {
+        "name": "set",
+        "type": "array",
+        "required": false,
+        "description": "The dialog's form controls to set before the button is pressed, named as list_dialogs reports them under form: a table row or checkbox by id, a text field or combo by index. Each is read back under setApplied, and a row id the dialog no longer has refuses the call with its current rows",
+        "items": "object",
+        "fields": [
+          {
+            "name": "row",
+            "type": "string",
+            "required": false,
+            "description": "Id of a table row from form.tables[].rows[].id"
+          },
+          {
+            "name": "checkbox",
+            "type": "string",
+            "required": false,
+            "description": "Id of a checkbox from form.checkboxes[].id"
+          },
+          {
+            "name": "checked",
+            "type": "boolean",
+            "required": false,
+            "description": "Whether the row or checkbox ends up ticked"
+          },
+          {
+            "name": "textField",
+            "type": "number",
+            "required": false,
+            "description": "Index of a text field from form.textFields[].index"
+          },
+          {
+            "name": "text",
+            "type": "string",
+            "required": false,
+            "description": "The text the field ends up holding"
+          },
+          {
+            "name": "combo",
+            "type": "number",
+            "required": false,
+            "description": "Index of a combo from form.combos[].index"
+          },
+          {
+            "name": "option",
+            "type": "string",
+            "required": false,
+            "description": "Combo option to select, by its label"
+          },
+          {
+            "name": "optionIndex",
+            "type": "number",
+            "required": false,
+            "description": "Combo option to select, by its index"
+          }
+        ]
       }
     ],
     "choices": [
@@ -3109,6 +3166,9 @@ export const handlerSpecs: HandlerSpecs = {
           ],
           [
             "textFields"
+          ],
+          [
+            "set"
           ]
         ]
       }
@@ -4601,7 +4661,7 @@ export const schema: Record<string, z.ZodType> = {
   factor: z.number().optional().describe("Time-scale factor, greater than 0 (e.g. 500)"),
   farClip: z.number().optional().describe("Far clip plane override"),
   file: z.string().optional().describe(".utrace to analyse, absolute or relative to Saved/Profiling (default the newest .utrace there) (analyze_insights_trace). .utrace path to write, absolute or relative (default a timestamped file under <Project>/Saved/Profiling) (start_insights_trace)"),
-  filename: z.string().optional().describe("Image path the child writes (capture_pie_child_screenshot). Alias for outputPath (capture_scene_png). Image path to write; .png is appended without an image extension (capture_screenshot)"),
+  filename: z.string().optional().describe("Image path the child writes (capture_pie_child_screenshot). Alias for outputPath (capture_scene_png). Image path to write: absolute, or relative to the project folder (Saved/Renders/shot.png). A bare file name with no folder lands in Saved/Screenshots. .png is appended without an image extension (capture_screenshot)"),
   fileNameFormat: z.string().optional().describe("File name format, e.g. {sequence_name}.{frame_number}"),
   filePath: z.string().optional().describe("Path to the .py file: absolute, or relative to the project directory, such as Tools/import_assets.py"),
   filter: z.string().optional().describe("Case-insensitive substring the message must contain (get_output_log). Case-insensitive substring over channel name and description (list_trace_channels). Substring of the test names to run; more than 50 matches is refused before any test runs (run_automation_tests)"),
@@ -4751,6 +4811,7 @@ export const schema: Record<string, z.ZodType> = {
   sequence: z.string().optional().describe("Level Sequence asset path to render"),
   sequenceAction: z.string().optional().describe("play (default) | pause | stop"),
   sequencePath: z.string().optional().describe("Level Sequence asset path (add_sequence_section, get_sequence_binding_components, get_sequence_channel_keys, rebind_possessable, remove_sequence_section, resolve_sequence_bindings, set_sequence_channel_keys, set_sequence_display_rate, set_sequence_keyframes, set_sequence_playback_range). Report only actors playing this sequence (get_sequence_runtime_bindings). Level Sequence to open and drive; omit to drive the one already open (play_sequence). Level Sequence to render (render_sequence_frames). Level Sequence to open and scrub; omit to scrub the one already open (scrub_sequence)"),
+  set: z.array(z.object({ row: z.string().optional().describe("Id of a table row from form.tables[].rows[].id"), checkbox: z.string().optional().describe("Id of a checkbox from form.checkboxes[].id"), checked: z.boolean().optional().describe("Whether the row or checkbox ends up ticked"), textField: z.number().optional().describe("Index of a text field from form.textFields[].index"), text: z.string().optional().describe("The text the field ends up holding"), combo: z.number().optional().describe("Index of a combo from form.combos[].index"), option: z.string().optional().describe("Combo option to select, by its label"), optionIndex: z.number().optional().describe("Combo option to select, by its index") })).optional().describe("The dialog's form controls to set before the button is pressed, named as list_dialogs reports them under form: a table row or checkbox by id, a text field or combo by index. Each is read back under setApplied, and a row id the dialog no longer has refuses the call with its current rows"),
   severity: z.string().optional().describe("Severity-name substring: Error | Warning | PerformanceWarning | Info (get_message_log, run_map_check). error | warning | info (log_map_check_message). Icon and colour of the toast (default info) (show_notification)"),
   showMouseCursor: z.boolean().optional().describe("Show the mouse cursor (default false for gameOnly, true otherwise)"),
   space: z.string().optional().describe("world (default) | component"),

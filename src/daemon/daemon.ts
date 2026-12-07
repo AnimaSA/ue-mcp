@@ -99,17 +99,17 @@ import { applyUpdate, checkForUpdate, readPendingUpdate, repinClientConfigs, set
 import { subscribeFlowEvents } from "../flow/events.js";
 import { registerModelProvider } from "../flow/model-provider.js";
 import { registerFlowStepApprover } from "../flow/step-approval.js";
-import { subscribeScriptEvents } from "../pie/script-events.js";
-import { stopAllScriptWatches } from "../pie/script-watch.js";
-import { subscribeClipEvents } from "../pie/clip-events.js";
-import { stopAllClipWatches } from "../pie/clip-watch.js";
 import { pluginRoutes } from "./plugin-routes.js";
+import { pluginUiRoutes } from "./plugin-ui-routes.js";
+import { startSandboxProxy, type SandboxProxy } from "./sandbox-proxy.js";
+import { viewsFingerprint } from "../extensions/plugin-ui.js";
 import { releaseStartLock, waitForStartTurn } from "./start-lock.js";
 import { checkpointRoutes } from "./checkpoint-routes.js";
 import { journalRoutes } from "./journal-routes.js";
 import { hubRoutes } from "./hub-routes.js";
 import { HubHolder, registerHub } from "../hub/hub-client.js";
 import { createDaemonHub } from "../hub/daemon-hub.js";
+import { ownHeadlessRunner } from "./hub-headless.js";
 import { toolsRoutes } from "./tools-routes.js";
 import { checkpointsFor, subscribeCheckpointEvents } from "../checkpoints/service.js";
 import { listDaemonSkills } from "../extensions/skills-list.js";
@@ -395,13 +395,6 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const unsubscribeFlows = subscribeFlowEvents((e) => {
     events.publish(`flow.${e.type}`, { ...(e as unknown as Record<string, unknown>) });
   });
-  // PIE test script progress, as the script watcher reads it off the bridge.
-  const unsubscribeScripts = subscribeScriptEvents(({ type, ...data }) => {
-    events.publish(`script.${type}`, data as unknown as Record<string, unknown>);
-  });
-  const unsubscribeClips = subscribeClipEvents(({ type, ...data }) => {
-    events.publish(`clip.${type}`, data as unknown as Record<string, unknown>);
-  });
   // Checkpoints: checkpoint.created and checkpoint.restored for one checkpoint, checkpoints.* for the history.
   const unsubscribeCheckpoints = subscribeCheckpointEvents((e) => {
     const type: DaemonEventType = e.type === "created" || e.type === "restored" ? `checkpoint.${e.type}` : `checkpoints.${e.type}`;
@@ -412,6 +405,26 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   rt.onSurfaceChanged(() => {
     for (const s of rt.sessions.list()) follow(s);
   });
+
+  // ── Plugin UI ───────────────────────────────────────────────────
+  // Every loaded plugin's record, across this project's sessions, and the
+  // views they serve. plugins.ui.changed tells a client to read them again.
+  const loadedPluginRecords = () => rt.loads.all().flatMap((l) => l.surface.pluginRecords);
+  const uiFingerprint = (): string => viewsFingerprint(loadedPluginRecords().flatMap((r) => (r.status === "active" ? r.ui?.views ?? [] : [])));
+  let lastUiFingerprint = uiFingerprint();
+  rt.onSurfaceChanged(() => {
+    const now = uiFingerprint();
+    if (now === lastUiFingerprint) return;
+    lastUiFingerprint = now;
+    events.publish("plugins.ui.changed", { hash: now, restartRequired: false });
+  });
+  // The second loopback listener: the origin a web host renders views in.
+  let sandboxProxy: SandboxProxy | null = null;
+  try {
+    sandboxProxy = await startSandboxProxy();
+  } catch (e) {
+    warn("daemon", "the plugin view sandbox proxy could not listen; plugin views cannot render in a web host", e);
+  }
 
   // ── MCP over WebSocket ──────────────────────────────────────────
   const wss = new WebSocketServer({ noServer: true });
@@ -680,11 +693,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     editors: () => rt.sessions.list().map((s) => ({ connected: s.bridge.isConnected })),
     dialogs: () => rt.sessions.list().filter((s) => existingGuard(s)?.current).length,
     log: { warn: (message, detail) => warn("hub", message, detail) },
-    signer: async () => (await readRegistryAuth())?.login ?? null,
-    engine: () => {
-      const assoc = rt.project.engineAssociation;
-      return assoc && /^\d+\.\d+/.test(assoc) ? assoc.match(/^\d+\.\d+/)![0] : null;
-    },
+    headless: ownHeadlessRunner({ projectDir, dataDir: path.join(userDir(), "data", projectKey(projectDir)), log: { warn: (message, detail) => warn("hub", message, detail) } }),
     // The consent ledger: the hub defers to other sessions' holds and transactions, and to an open request to stop, restart or rebuild.
     consent: {
       sessions: () => {
@@ -1128,10 +1137,30 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     ...disruptionRoutes,
     ...checkpointRoutes(rt.sessions),
     ...journalRoutes(rt.sessions),
-    ...hubRoutes(() => hubHolder.get(), projectDir),
+    ...hubRoutes(() => hubHolder.get()),
     ...toolsRoutes(rt),
     // The project's ue-mcp plugins: list, registry catalog, install, update, uninstall.
-    ...pluginRoutes({ projectDir, onChanged: () => events.publish("plugins.changed", {}) }),
+    ...pluginRoutes({
+      projectDir,
+      onChanged: () => {
+        events.publish("plugins.changed", {});
+        // The plugin set loads on restart, so the UI changes then; a client can say so now.
+        events.publish("plugins.ui.changed", { hash: uiFingerprint(), restartRequired: true });
+      },
+    }),
+    // The views plugins ship, and the calls those views make (#1963).
+    ...pluginUiRoutes({
+      records: loadedPluginRecords,
+      callAction: async (category, action, args) => {
+        const r = await rt.callAction(category, action, args);
+        return { content: r.content, isError: !!r.isError };
+      },
+      callTool: async (tool, input) => {
+        const r = await rt.callTool(tool, input);
+        return { content: r.content, isError: !!r.isError };
+      },
+      proxy: () => (sandboxProxy ? { origin: sandboxProxy.origin, url: sandboxProxy.url } : null),
+    }),
     "flows": async ({ req, res, url, path: routed }) => {
       try {
         const handled = await handleFlowRoute(rt.flowRequest, req, res, routed.slice("/v1".length), url);
@@ -1251,12 +1280,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       clearInterval(stallTimer);
       for (const t of updateTimers) clearTimeout(t);
       unsubscribeFlows();
-      unsubscribeScripts();
-      unsubscribeClips();
-      stopAllClipWatches();
       unsubscribeCheckpoints();
       unsubscribeDisruptions();
-      stopAllScriptWatches();
       unregisterHub();
       hubHolder.dispose();
       unsubscribeDialogs();
@@ -1270,6 +1295,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       for (const ws of wss.clients) ws.close(1001, "daemon stopping");
       for (const s of rt.sessions.list()) s.bridge.disconnect();
       if (flowHttp) await new Promise<void>((r) => flowHttp!.close(() => r()));
+      if (sandboxProxy) await sandboxProxy.close();
       await new Promise<void>((r) => httpServer.close(() => r()));
     })();
     return closing;

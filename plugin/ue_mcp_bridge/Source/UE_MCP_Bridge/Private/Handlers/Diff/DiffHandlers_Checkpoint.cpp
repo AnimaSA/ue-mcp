@@ -2,6 +2,7 @@
 // package loaded with DiffUtils::LoadPackageForDiff, serialized as JSON, plus a
 // deterministic thumbnail of each version and the engine's diff window on request.
 #include "DiffHandlers.h"
+#include "CheckpointDiffCompare.h"
 #include "CheckpointDiffValue.h"
 #include "CheckpointThumbnail.h"
 #include "DiffHandlers_Revision.h"
@@ -255,6 +256,8 @@ namespace
 	/**
 	 * DiffUtils::CompareUnrelatedStructs, serialized: every FSingleObjectDiffEntry
 	 * with its path, type, the engine's message, and both values exported as text.
+	 * The comparison is MCPCkDiffCompareStructs, the engine's walk with a guard
+	 * against subobjects that point at each other, which overflowed the stack (#2186).
 	 * A difference under a property the details panel does not show (no CPF_Edit) is
 	 * listed too, marked hidden, and counted in OutHidden, so nothing that changed is
 	 * left out of what the caller is asked to decide on.
@@ -267,7 +270,7 @@ namespace
 	{
 		if (!StructA || !StructB || !A || !B) return;
 		TArray<FSingleObjectDiffEntry> Entries;
-		DiffUtils::CompareUnrelatedStructs(StructA, A, OuterA, StructB, B, OuterB, Entries);
+		MCPCkDiffCompareStructs(StructA, A, OuterA, StructB, B, OuterB, Entries);
 		for (const FSingleObjectDiffEntry& Entry : Entries)
 		{
 			const FProperty* Root = CkDiffRootProperty(Entry, StructA, A, StructB, B);
@@ -435,7 +438,8 @@ namespace
 			const UMaterialExpression* A = OldMat->MaterialExpression;
 			const UMaterialExpression* B = NewMat->MaterialExpression;
 			TArray<FSingleObjectDiffEntry> Entries;
-			DiffUtils::CompareUnrelatedObjects(A, B, Entries);
+			// DiffUtils::CompareUnrelatedObjects, with the cycle guard (#2186).
+			MCPCkDiffCompareStructs(A->GetClass(), A, A->GetPackage(), B->GetClass(), B, B->GetPackage(), Entries);
 			const bool bEditable = Entries.ContainsByPredicate([&](const FSingleObjectDiffEntry& E)
 			{
 				const FProperty* Root = CkDiffRootProperty(E, A->GetClass(), A, B->GetClass(), B);
@@ -850,10 +854,42 @@ namespace
 		FString Error;
 	};
 
+	/**
+	 * Why a package must not be loaded as a diff copy, or empty when it may (#2170, #2179).
+	 * A dataflow Chaos Cloth or Outfit Asset loaded under /Temp/Diff carries a Dataflow
+	 * graph whose references lead back to the original asset, and the editor overflowed
+	 * its stack right after such a copy was made, three times. The class comes from the
+	 * asset registry, so nothing is loaded to decide.
+	 */
+	FString CkDiffUnloadableReason(const FPackagePath& OriginalPath)
+	{
+		const FName PackageName(*OriginalPath.GetPackageName());
+		if (PackageName.IsNone()) return FString();
+		TArray<FAssetData> Assets;
+		FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssetsByPackageName(PackageName, Assets);
+		for (const FAssetData& Asset : Assets)
+		{
+			const FString ClassName = Asset.AssetClassPath.GetAssetName().ToString();
+			if (ClassName.StartsWith(TEXT("ChaosClothAsset")) || ClassName.StartsWith(TEXT("ChaosOutfitAsset")))
+			{
+				return FString::Printf(
+					TEXT("%s is a %s, and checkpoint diffs do not load copies of those: loading one under /Temp/Diff crashed the editor with a stack overflow. The checkpoint still holds and restores the file; read the live asset with asset(read_cloth_data) or asset(get_properties)."),
+					*PackageName.ToString(), *ClassName);
+			}
+		}
+		return FString();
+	}
+
 	/** The asset (or, for an actor package, nothing) and its package, loaded for diff. */
 	FCkDiffSide CkDiffLoad(const FString& File, const FPackagePath& OriginalPath)
 	{
 		FCkDiffSide Side;
+		const FString Unloadable = CkDiffUnloadableReason(OriginalPath);
+		if (!Unloadable.IsEmpty())
+		{
+			Side.Error = Unloadable;
+			return Side;
+		}
 		if (!IFileManager::Get().FileExists(*File))
 		{
 			Side.Error = FString::Printf(TEXT("the package could not be loaded for diff: %s does not exist"), *File);

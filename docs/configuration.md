@@ -193,6 +193,14 @@ A daemon extension that runs actions in process answers the dialogs its own call
 
 What a dialog says comes in two forms. `message` is every text in the dialog on its own line, in widget order, buttons included. `blocks` (from `editor(list_dialogs)`, on the prompt and on the events once it has been read) is the same body as a person reads it: `{ type: "paragraph", text }` for text, with texts laid side by side joined into one, and `{ type: "table", columns, rows, checked?, items? }` for a list or tree view, with the visible column headings and one row of cells per row. `checked` holds each row's checkbox state (null for a row without one) and `items` the row's index in `items`, which `respond_to_dialog` takes. The title and the button labels are never in `blocks`; the buttons are in `buttons`. Only shown widgets are read, and a list view reports the rows it has generated, which are the ones on screen. A client that draws `blocks` falls back to `message` when they are absent, as they are from a plugin built before them.
 
+`buttons` holds only the dialog's answers. A column heading, a list row's widgets, an expander, a link, a picker's menu button and the window's title bar buttons are never buttons, so the Save Content prompt reports Save Selected, Don't Save and Cancel and nothing else. What a person fills in before answering is `form`, from `editor(list_dialogs)`, the status file, the prompt and the events:
+
+- `tables`: each list or tree view, with its visible `columns` and `rows` of `{ id, cells, checked, enabled }`. `checked` is null for a row without a checkbox. A row's `id` is its cells joined with ` | `, with ` #2`, ` #3` added to rows that show the same cells.
+- `checkboxes`: each checkbox outside a table and outside a column header, as `{ id, label, checked, enabled }`, where `id` is the label made unique the same way.
+- `textFields` and `combos`, by `index`. A combo's `options` are listed by `editor(list_dialogs)` and left out of the status file.
+
+`editor(respond_to_dialog)` takes `set` to change them in the same call as the press: `[{ row, checked }, { checkbox, checked }, { textField, text }, { combo, option }]`. Each row and checkbox is read back under `setApplied`, one that does not take stops the call before any button is pressed, and a row id the dialog no longer has refuses the call with its current `form`. A daemon extension answers a prompt the same way, with `content.set` beside `content.button`.
+
 ### Native Windows dialogs
 
 Some prompts never reach Slate: the RHI's "GPU Crashed or D3D Device Removed" box, assert and ensure boxes, and the startup "modules are missing, rebuild them now?" prompt are plain Win32 windows of the editor process. While one is up the bridge cannot answer anything, so ue-mcp reads them from outside the editor: a window scan lists each one's title, text and buttons from its own child controls, and ties it to the project by the `.uproject` on the editor's command line. A dialog of another project's editor is never counted.
@@ -242,6 +250,19 @@ plugins:
 ```
 
 `npx ue-mcp plugin install <name>` adds the entry and installs the package into the project's `node_modules/`. Plugins load when the server starts, so restart your MCP client after a change. `plugins(action="list")` and `plugins(action="describe", name="<package>")` show what loaded. [Using plugins](plugins-using.md) covers validation, ordering, host UE plugin dependencies and flow groups; [Plugins](plugins.md) is the author contract.
+
+## Sources
+
+The `sources:` key in `ue-mcp.yml` borrows the tasks and flows of another project's `ue-mcp.yml`, from a git repository or a folder, addressed as `<source>:<name>`:
+
+```yaml
+sources:
+  studio:
+    github: acme/studio-flows
+    tag: v1.4.0
+```
+
+Git sources are pinned in `ue-mcp-sources.lock`, which you commit, and fetched into `.ue-mcp/sources/`, which `init` git-ignores. A `path` source in `ue-mcp.local.yml` replaces a shared one on your machine. Sources load when the server starts. Adding one means trusting its authors. [Sources](config-file.md#sources) covers pins, overrides, `${path...}` and the lockfile.
 
 ## Context strategy (full, lean, micro)
 
@@ -322,9 +343,11 @@ ue-mcp:
     openBrowserOnCrash: false    # open the client UI in your browser when the editor crashes
 ```
 
-A call that still cannot reach the editor says why it last went away. The daemon's event stream (`GET /v1/events`) carries `call.started` and `call.finished` for every MCP call from every client, named by the client, with the category, action, duration and outcome. It also carries `dialog.opened`, `dialog.updated`, `dialog.answered`, `dialog.delegated` and `dialog.closed`, and the progress of every PIE test script run: `script.run_started`, `script.step_started`, `script.step_passed`, `script.step_failed`, `script.verdict_requested`, `script.verdict` and `script.run_finished`. [Test scripts](pie-scripts.md#daemon-events) lists their payloads. Timeline clip runs stream as `clip.*`, listed in [Timeline clips](pie-clips.md#daemon-events). Play sessions appear as `pie.started`, `pie.paused`, `pie.resumed` and `pie.ended`, including a session started with the editor's own Play button, each carrying `editor`, `simulate` and `at`. Each time an editor attaches, the daemon reads the session state and publishes it with `resync: true` (and `paused` while playing), so a client that missed events while the editor was away is corrected.
+A call that still cannot reach the editor says why it last went away. The daemon's event stream (`GET /v1/events`) carries `call.started` and `call.finished` for every MCP call from every client, named by the client, with the category, action, duration and outcome. It also carries `dialog.opened`, `dialog.updated`, `dialog.answered`, `dialog.delegated` and `dialog.closed`. Play sessions appear as `pie.started`, `pie.paused`, `pie.resumed` and `pie.ended`, including a session started with the editor's own Play button, each carrying `editor`, `simulate` and `at`. Each time an editor attaches, the daemon reads the session state and publishes it with `resync: true` (and `paused` while playing), so a client that missed events while the editor was away is corrected.
 
 The daemon also manages the project's plugins over HTTP. `GET /v1/plugins` lists the plugins `ue-mcp.yml` declares with their version, status and categories, and `GET /v1/plugins/catalog` lists the registry's published plugins. `POST /v1/plugins/install` (`{ name, version? }`), `POST /v1/plugins/update` (`{ name? }`) and `POST /v1/plugins/uninstall` (`{ name }`) run the same code as the `ue-mcp plugin` commands, in the daemon, one at a time, answer with the lines the command would print (`output`), and publish `plugins.changed` on the event stream. A change takes effect when the server restarts.
+
+`GET /v1/plugins/ui` lists the views and row buttons the loaded plugins ship, `GET /v1/plugins/ui/view?uri=` serves one view, and `POST /v1/plugins/ui/call` runs a view's call to its own plugin's `app` actions. `plugins.ui.changed` on the event stream says to read the list again. The daemon serves the sandbox proxy page that web hosts render views in from a second listener on 127.0.0.1, on its own port and therefore its own origin; the list names its URL.
 
 Categories and Unreal toolsets switch over HTTP too, through the same project actions an MCP client calls, so the answer and the refusals are the same and every connected client is re-advertised. `GET /v1/tools` is `list_categories`, `POST /v1/tools/categories` (`{ category, enabled, scope?, editor? }`) is `set_category_enabled`, `POST /v1/tools/toolsets` (`{ toolsets, enabled, editor? }`) is `set_toolset_enabled`, and `GET /v1/leases` is `list_leases`. A refusal comes back as `{ error, code }`. `/v1/health` lists the `tools.categories` and `leases` features, and the event stream carries `leases.released` when a disconnecting session gives its leases up.
 
@@ -525,6 +548,7 @@ Run `npx ue-mcp <command> --help` for a command's flags.
 | `npx ue-mcp resolve <issue>` | Fetch a feedback issue, branch, hand it to Claude Code to implement, open a PR. See [Development](development.md#resolving-an-issue-with-claude-code). |
 | `npx ue-mcp flow <list\|plan\|run> [name] [--param key=value] [--skip <step>] [--rollback-on-failure] [--json]` | List, plan or run the project's [flows](flows.md#from-a-terminal) in their own process. |
 | `npx ue-mcp plugin <install\|uninstall\|update\|list\|config\|create\|publish\|check-skills\|record-specs>` | Install, configure, create and publish plugins. See [Using plugins](plugins-using.md) and [Plugins](plugins.md). |
+| `npx ue-mcp sources <list\|update> [name] [--frozen] [--json]` | List the project's [sources](config-file.md#sources), or resolve its git sources again and write `ue-mcp-sources.lock`. `--frozen` fails on a missing or stale lockfile entry, for CI. |
 | `npx ue-mcp version` | Print the installed version. |
 
 Every command that acts on a project accepts `--editor <name-or-path>`. See [Several Editors From One Server](#several-editors-from-one-server).
@@ -612,6 +636,7 @@ Each wins over the matching config key. The full list, with the ones tests and s
 | `UE_MCP_INSTALL_INDEX` | A JSON file or http(s) URL of the names `ue-mcp install` knows, `{ "<name>": { "title": "...", "manifest": "<url>" } }`, replacing the published index. `{version}` in a manifest URL is the installed ue-mcp version |
 | `UE_MCP_RECENT_PROJECTS_DIR` | The folder `ue-mcp projects` reads Unreal's recent-project lists from. Unset means `%LOCALAPPDATA%\UnrealEngine` on Windows |
 | `UE_MCP_DISABLE_UPDATE_CHECK` | `1` skips the check for a newer release |
+| `UE_MCP_HUB_HEADLESS` | `0` turns off the Playtest Hub's own hidden editor, so every run plays on the open editor |
 | `UE_MCP_DAEMON_IDLE_MS` | How long an idle daemon waits before exiting |
 | `UE_MCP_PARENT_SESSION` | The daemon session id of the agent that started this client, so a subagent with its own connection is attributed to it |
 | `UE_MCP_DAEMON_DIR`, `UE_MCP_EXTENSIONS_DIR`, `UE_MCP_PENDING_DIR`, `UE_MCP_AUTH_DIR` | Move the daemon, extension, deferred-feedback and token directories |

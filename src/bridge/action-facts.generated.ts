@@ -81,6 +81,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   "begin_editor_transaction": {
     "refusedInBatch": "a batch is already one transaction, and this would split or abort it; leave the batch to record the transaction"
   },
+  "build_garment_proxy_section": {
+    "timeoutSeconds": 600
+  },
   "build_hlod_actors": {
     "timeoutSeconds": 1800
   },
@@ -112,6 +115,12 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
     "servedOffGameThread": true,
     "serverInternal": "the server's bridge client (src/bridge)"
   },
+  "capture_physics_asset_bodies": {
+    "timeoutSeconds": 300
+  },
+  "check_physics_asset_fit": {
+    "timeoutSeconds": 300
+  },
   "checkpoint_diff_asset": {
     "timeoutSeconds": 300,
     "serverInternal": "the server's checkpoint service (src/checkpoints/service.ts)"
@@ -136,6 +145,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   },
   "close_window": {
     "modalSafe": true
+  },
+  "compare_rigs": {
+    "timeoutSeconds": 300
   },
   "compile_customizable_object": {
     "timeoutSeconds": 600
@@ -182,6 +194,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   },
   "export_landscape_heightmap": {
     "timeoutSeconds": 300
+  },
+  "fit_rigged_mesh_to_skeleton": {
+    "timeoutSeconds": 600
   },
   "fix_asset_hygiene": {
     "timeoutSeconds": 300
@@ -259,6 +274,12 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   "load_region": {
     "timeoutSeconds": 300
   },
+  "measure_section_layers": {
+    "timeoutSeconds": 300
+  },
+  "measure_section_penetration": {
+    "timeoutSeconds": 300
+  },
   "merge_landscape_edit_layers": {
     "timeoutSeconds": 300
   },
@@ -286,6 +307,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   "mrq_render": {
     "timeoutSeconds": 1800
   },
+  "offset_section_outward": {
+    "timeoutSeconds": 600
+  },
   "paint_landscape_layer": {
     "timeoutSeconds": 120
   },
@@ -305,6 +329,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
     "timeoutSeconds": 180
   },
   "read_skeletal_mesh_vertices": {
+    "timeoutSeconds": 300
+  },
+  "read_skeletal_mesh_weight_report": {
     "timeoutSeconds": 300
   },
   "rebuild_water_zone": {
@@ -328,6 +355,9 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   "remove_components_by_class": {
     "timeoutSeconds": 300
   },
+  "remove_skeletal_mesh_section": {
+    "timeoutSeconds": 600
+  },
   "remove_widget": {
     "timeoutSeconds": 120
   },
@@ -349,8 +379,14 @@ export const ACTION_FACTS: Readonly<Record<string, ActionFacts>> = {
   "respond_to_dialog": {
     "modalSafe": true
   },
+  "restore_skeletal_mesh_snapshot": {
+    "timeoutSeconds": 600
+  },
   "restore_texture_import": {
     "timeoutSeconds": 120
+  },
+  "restrict_skeletal_mesh_influences": {
+    "timeoutSeconds": 600
   },
   "run_automation_tests": {
     "timeoutSeconds": 300
