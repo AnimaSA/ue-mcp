@@ -224,6 +224,18 @@ Who starts playtest runs (`pie(action="script_run")` and `pie(action="script_rep
 
 Set it with `npx ue-mcp playtest mode <manual|automatic>`. Add `--editor <name>` to scope it to one project; `clear` clears it. A project's setting wins over the user one. A daemon extension reads and sets it through `api.modes` (feature `modes.playtest`); its own `api.callAction` calls are not refused, so it applies its own rule.
 
+### Skills folder
+
+`init`, `deploy` and `plugin install` put ue-mcp's skills and every plugin's into `.claude/skills/`, the folder Claude Code reads. To keep one copy for every agent in the Agent Skills folder instead, set the folder in `ue-mcp.yml` (or per machine in `ue-mcp.local.yml`):
+
+```yaml
+ue-mcp:
+  skills:
+    dir: .agents/skills
+```
+
+The path is relative to the project and must stay inside it. Claude Code still reads only `.claude/skills`, so link that folder to the one you chose. Ownership in `.ue-mcp/skills.json` follows the configured folder. A skill that differs from the packaged copy only in its line endings, as a checkout that converts them leaves it, counts as current and is not rewritten.
+
 ### User-machine state (`~/.ue-mcp/`)
 
 Files ue-mcp writes for itself. None belong in your project or in version control.
@@ -271,12 +283,12 @@ Everything the server sends at session start (the `initialize` instructions plus
 | Strategy | Seed | What's advertised | Cost to use |
 |----------|------|-------------------|-------------|
 | **`micro`** (default) | <!-- tax:micro -->~240<!-- /tax --> tokens | a single `tools` gateway (`guide`, `search`, `list_categories`, `describe`, `call`) fronting every category and the flows | discovery for everything |
-| **`lean`** | <!-- tax:lean -->~32k<!-- /tax --> tokens | the <!-- count:tools -->32<!-- /count --> category tools with their `action` enums and a one-line summary each; a `catalog` tool (`search` / `describe` / `list_categories`) and a per-category `describe` action serve the signatures | about one round trip to learn a category |
-| **`full`** | <!-- tax:full -->~90k<!-- /tax --> tokens | the <!-- count:tools -->32<!-- /count --> category tools, each with one signature line per action inline | no discovery calls |
+| **`lean`** | <!-- tax:lean -->~39k<!-- /tax --> tokens | the <!-- count:tools -->32<!-- /count --> category tools with their `action` enums and a one-line summary each; a `catalog` tool (`search` / `describe` / `list_categories`) and a per-category `describe` action serve the signatures | about one round trip to learn a category |
+| **`full`** | <!-- tax:full -->~112k<!-- /tax --> tokens | the <!-- count:tools -->32<!-- /count --> category tools, each with one signature line per action inline | no discovery calls |
 
-On demand, micro's `describe` of the largest category (a page of signatures) costs <!-- tax:describe -->~1.5k<!-- /tax --> tokens and a default `search` <!-- tax:search -->~520<!-- /tax -->.
+On demand, micro's `describe` of the largest category (a page of signatures) costs <!-- tax:describe -->~1.5k<!-- /tax --> tokens and a default `search` <!-- tax:search -->~550<!-- /tax -->.
 
-The figures include the <!-- count:nativeToolActions -->2191<!-- /count --> wrapped Epic tools, which are declared in the package, and are measured hermetically (throwaway project, no editor) by `npm run context-tax`, which stamps them into these docs. Set `ANTHROPIC_API_KEY` for exact token counts instead of the chars/4 estimate. The `context-tax` release gate (`node scripts/check-release-gates.mjs context-tax`) fails the build when a seed exceeds its budget: micro <!-- tax:microBudget -->~5.0k<!-- /tax -->, lean <!-- tax:leanBudget -->~36k<!-- /tax -->, full <!-- tax:fullBudget -->~100k<!-- /tax -->, a category describe <!-- tax:describeBudget -->~2.0k<!-- /tax --> and a search <!-- tax:searchBudget -->~1.0k<!-- /tax -->. It also fails when the default seed costs more than the tool-search surface of Unreal Engine 5.9's own ModelContextProtocol plugin (`list_toolsets`, `describe_toolset`, `call_tool`), measured the same way from a reconstruction of its source in `tests/fixtures/engine-tool-search-surface.mjs`.
+The figures include the <!-- count:nativeToolActions -->2705<!-- /count --> wrapped Epic tools, which are declared in the package, and are measured hermetically (throwaway project, no editor) by `npm run context-tax`, which stamps them into these docs. Set `ANTHROPIC_API_KEY` for exact token counts instead of the chars/4 estimate. The `context-tax` release gate (`node scripts/check-release-gates.mjs context-tax`) fails the build when a seed exceeds its budget: micro <!-- tax:microBudget -->~5.0k<!-- /tax -->, lean <!-- tax:leanBudget -->~44k<!-- /tax -->, full <!-- tax:fullBudget -->~125k<!-- /tax -->, a category describe <!-- tax:describeBudget -->~2.0k<!-- /tax --> and a search <!-- tax:searchBudget -->~1.0k<!-- /tax -->. It also fails when the default seed costs more than the tool-search surface of Unreal Engine 5.9's own ModelContextProtocol plugin (`list_toolsets`, `describe_toolset`, `call_tool`), measured the same way from a reconstruction of its source in `tests/fixtures/engine-tool-search-surface.mjs`.
 ### Calls, signatures and validation
 
 Every category tool takes `action` and `args`: `level(action="place_actor", args={actorClass: "PointLight", location: {x: 0, y: 0, z: 100}})`. Parameters sent flat beside `action` are also accepted. A call is read as flat when anything other than `args` and the routing parameters (`timeoutMs`, `select`, `omit`, `editor`, `toEditor`) is at the top level, so a category's own `args` parameter (`editor(invoke_function)`'s function arguments) keeps its meaning.
@@ -332,7 +344,7 @@ A client entry launching `ue-mcp@latest` against a project whose binary bridge c
 | `npx ue-mcp daemon run` | Run the daemon in the foreground. |
 | `npx ue-mcp daemon open` | Print the URL of the client UI it serves, if one is installed. `--browser` opens it. |
 | `npx ue-mcp install <name> [project]` | Install by name, for example `npx ue-mcp install studio` for [Studio](studio.md) or `npx ue-mcp install anthropic` for the [flow model provider](flows.md#agent-steps). It is `extension install` with the name looked up in the install index, `install-index.json` in the ue-mcp repository, read from its main branch at install time, so everything below applies. |
-| `npx ue-mcp extension install <source> [--sha256 <hex>] [project]` | Install a daemon extension into `~/.ue-mcp/extensions/<name>@<version>/`, record the project at that version, and restart the project's daemon to load it. The source is a name `install` knows, a zip, a URL with its SHA-256, or a release manifest (`.json` with `url` and `sha256`). A manifest can also name an editor plugin: `pluginChannel` is the URL of a `plugin.json` listing one build per engine, each with its `url` and `sha256`, and `pluginMin` the oldest version that works. Then a project that is not set up for ue-mcp is set up as `init --yes --install binary` would, and the build for the project's engine is verified and put in its `Plugins/` folder and enabled in its `.uproject`. Versions sit side by side: each project loads the version it records. `extension use <name> <version> [project]` moves a project to an installed version, `extension list [project]` shows every installed version and the one the project records, and `extension remove <name>` removes every version. A version no project records is removed on the next install. |
+| `npx ue-mcp extension install <source> [--sha256 <hex>] [project]` | Install a daemon extension into `~/.ue-mcp/extensions/<name>@<version>/`, record the project at that version, and restart the project's daemon to load it. The source is a name `install` knows, a zip, a URL with its SHA-256, or a release manifest (`.json` with `url` and `sha256`). A manifest can also name an editor plugin: `pluginChannel` is the URL of a `plugin.json` listing one build per engine, each with its `url` and `sha256`, and `pluginMin` the oldest version that works. Then a project that is not set up for ue-mcp is set up as `init --yes --install binary` would (`--bridge source` or `--bridge both` picks another install mode, and switches a bridge already installed in another), and the build for the project's engine is verified and put in its `Plugins/` folder and enabled in its `.uproject`. Versions sit side by side: each project loads the version it records. `extension use <name> <version> [project]` moves a project to an installed version, `extension list [project]` shows every installed version and the one the project records, and `extension remove <name>` removes every version. A version no project records is removed on the next install. |
 
 The daemon listens on 127.0.0.1 only, and every request needs the token in `~/.ue-mcp/daemons/<key>.json`, which only your user can read.
 
